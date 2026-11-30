@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pinnwerk für Windows · Entwurf</title>
+<style>
+/* Entwurf: Pinnwerk als Windows-11-App (Fluent-Stil). Gleiche Funktionen und Karten wie am Mac,
+   aber Fensterrahmen, Navigation, Befehlsleiste, Kürzel und Schrift nach Windows-Art. */
+:root {
+  --font: "Segoe UI Variable Text", "Segoe UI", -apple-system, "Helvetica Neue", system-ui, sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI", -apple-system, system-ui, sans-serif;
+  --accent: #005FB8; --accent-hover: #1A6FC1; --on-accent: #fff; --accent-text: #003E92;
+  --mica: linear-gradient(135deg, #EEF1F6 0%, #F3F3F3 45%, #F5F1EE 100%);
+  --layer: rgb(255 255 255 / .5); --layer-strong: #FBFBFB; --card: #FFFFFF;
+  --stroke: rgb(0 0 0 / .0578); --stroke-strong: rgb(0 0 0 / .1);
+  --subtle: rgb(0 0 0 / .0373); --subtle-2: rgb(0 0 0 / .0241);
+  --text: rgb(0 0 0 / .896); --text-2: rgb(0 0 0 / .606); --text-3: rgb(0 0 0 / .45);
+  --canvas: #F5F4F0; --dot: #CFCCC3;
+  --shadow-card: 0 1px 2px rgb(0 0 0 / .06), 0 2px 6px rgb(0 0 0 / .05);
+  --shadow-flyout: 0 8px 16px rgb(0 0 0 / .14);
+  --shadow-window: 0 32px 64px rgb(0 0 0 / .28), 0 2px 21px rgb(0 0 0 / .22);
+  /* Notizfarben wie am Mac */
+  --n-sand: #FCEED8; --n-sand-l: #EED6B2; --n-sand-t: #6E481E;
+  --n-sky: #E8F1FC; --n-sky-l: #BAD2F0; --n-sky-t: #1E4078;
+  --n-sage: #E3F4EA; --n-sage-l: #BFE2CC; --n-sage-t: #1F5A3A;
+  --n-lav: #EEEAFB; --n-lav-l: #CFC6F0; --n-lav-t: #3E2F84;
+  --n-peach: #FBE8E2; --n-peach-l: #EFC8BB; --n-peach-t: #7A3420;
+  --n-rose: #FBE6EE; --n-rose-l: #EEC4D3; --n-rose-t: #7A2747;
+  --pen-red: #E85C34; --pen-blue: #2E7CD6;
+  --wall: radial-gradient(1200px 700px at 20% 10%, #BFD6F6 0%, transparent 60%),
+          radial-gradient(900px 700px at 90% 90%, #F6D3C2 0%, transparent 55%),
+          linear-gradient(160deg, #DCE7F5, #EEE6F0);
+}
+[data-theme="dark"] {
+  --accent: #60CDFF; --accent-hover: #5AB8E6; --on-accent: #000; --accent-text: #99EBFF;
+  --mica: linear-gradient(135deg, #1D2027 0%, #202020 50%, #23201F 100%);
+  --layer: rgb(58 58 58 / .3); --layer-strong: #2B2B2B; --card: #2D2D2D;
+  --stroke: rgb(255 255 255 / .0698); --stroke-strong: rgb(255 255 255 / .1);
+  --subtle: rgb(255 255 255 / .0605); --subtle-2: rgb(255 255 255 / .0419);
+  --text: #fff; --text-2: rgb(255 255 255 / .786); --text-3: rgb(255 255 255 / .544);
+  --canvas: #1E1F22; --dot: #3A3B40;
+  --shadow-card: 0 1px 2px rgb(0 0 0 / .3), 0 2px 6px rgb(0 0 0 / .25);
+  --shadow-flyout: 0 8px 16px rgb(0 0 0 / .4);
+  --n-sand: #4A3F2B; --n-sand-l: #6A5A3C; --n-sand-t: #F6E2C2;
+  --n-sky: #24344D; --n-sky-l: #3B5478; --n-sky-t: #D7E6FB;
+  --n-sage: #263F33; --n-sage-l: #3B5D4C; --n-sage-t: #D3EEDD;
+  --n-lav: #352F4D; --n-lav-l: #524A73; --n-lav-t: #E3DDFA;
+  --n-peach: #4D2F28; --n-peach-l: #6E463C; --n-peach-t: #F8D9CF;
+  --n-rose: #4A2B37; --n-rose-l: #6B4152; --n-rose-t: #F9DBE6;
+  --pen-red: #FF7A4F; --pen-blue: #5B9CF0;
+  --wall: radial-gradient(1200px 700px at 20% 10%, #1E3A66 0%, transparent 60%),
+          radial-gradient(900px 700px at 90% 90%, #4A2A22 0%, transparent 55%),
+          linear-gradient(160deg, #0F1726, #1A1420);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { font: 14px/20px var(--font); color: var(--text); background: var(--wall); display: grid; place-items: center; overflow: hidden; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: default; }
+svg { display: block; }
+
+/* Seitenleiste des Entwurfs (nicht Teil der App) */
+.switch { position: fixed; top: 16px; right: 16px; display: flex; gap: 4px; padding: 4px; border-radius: 8px;
+  background: var(--layer-strong); border: 1px solid var(--stroke-strong); box-shadow: var(--shadow-flyout); z-index: 9; }
+.switch button { padding: 5px 12px; border-radius: 4px; color: var(--text-2); }
+.switch button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+.caption { position: fixed; left: 20px; bottom: 16px; font-size: 12px; color: var(--text-2); }
+
+/* Fenster */
+.stage { width: 1280px; height: 800px; transform-origin: center; }
+.window { width: 100%; height: 100%; border-radius: 8px; overflow: hidden; background: var(--mica);
+  border: 1px solid var(--stroke-strong); box-shadow: var(--shadow-window); display: grid; grid-template-rows: 48px 1fr; }
+
+.titlebar { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; padding-left: 16px; }
+.titlebar .app { display: flex; align-items: center; gap: 12px; font-size: 12px; }
+.titlebar .app img { width: 18px; height: 18px; border-radius: 4px; }
+.titlebar .back { width: 36px; height: 32px; display: grid; place-items: center; border-radius: 4px; color: var(--text-3); margin-left: -8px; }
+.search { width: 460px; height: 32px; border-radius: 4px; background: var(--layer-strong); border: 1px solid var(--stroke);
+  border-bottom-color: var(--stroke-strong); display: flex; align-items: center; justify-content: space-between; padding: 0 10px 0 12px; color: var(--text-3); }
+.search kbd { font: 11px var(--font); padding: 1px 6px; border-radius: 4px; border: 1px solid var(--stroke-strong); color: var(--text-3); }
+.caps { justify-self: end; display: flex; height: 48px; align-items: start; }
+.caps button { width: 46px; height: 32px; display: grid; place-items: center; color: var(--text); }
+.caps button:hover { background: var(--subtle); }
+.caps button.close:hover { background: #C42B1C; color: #fff; }
+
+.body { display: grid; grid-template-columns: 280px 1fr; min-height: 0; }
+
+/* Navigationsbereich */
+.nav { padding: 4px 4px 8px; display: flex; flex-direction: column; min-height: 0; }
+.nav .head { display: flex; align-items: center; justify-content: space-between; padding: 6px 12px 6px 16px; color: var(--text-2); font-size: 12px; font-weight: 600; }
+.nav .head button { width: 28px; height: 28px; border-radius: 4px; display: grid; place-items: center; color: var(--text-2); }
+.nav .head button:hover, .item:hover { background: var(--subtle); }
+.tree { flex: 1; overflow: hidden; }
+.item { position: relative; height: 36px; margin: 2px 0; border-radius: 4px; display: flex; align-items: center; gap: 12px; padding-left: calc(12px + var(--lvl, 0) * 24px); padding-right: 12px; }
+.item .chev { width: 12px; color: var(--text-3); }
+.item .ico { width: 16px; height: 16px; flex: none; }
+.item .count { margin-left: auto; font-size: 12px; color: var(--text-3); }
+.item.sel { background: var(--subtle); }
+.item.sel::before { content: ""; position: absolute; left: 0; top: 10px; width: 3px; height: 16px; border-radius: 2px; background: var(--accent); }
+.nav .foot { border-top: 1px solid var(--stroke); padding-top: 4px; }
+
+/* Inhaltsbereich: Ebene mit runder Ecke oben links */
+.content { background: var(--layer); border-top: 1px solid var(--stroke); border-left: 1px solid var(--stroke); border-top-left-radius: 8px;
+  display: grid; grid-template-rows: 52px 1fr; min-width: 0; min-height: 0; }
+.cmdbar { display: flex; align-items: center; gap: 4px; padding: 0 12px 0 20px; }
+.crumbs { display: flex; align-items: center; gap: 4px; font: 600 20px/28px var(--font-display); }
+.crumbs .p { color: var(--text-2); font-weight: 400; }
+.crumbs .sep { color: var(--text-3); font-weight: 400; font-size: 14px; margin: 0 4px; }
+.spacer { flex: 1; }
+.abtn { height: 32px; padding: 0 10px; border-radius: 4px; display: flex; align-items: center; gap: 8px; color: var(--text); }
+.abtn:hover { background: var(--subtle); }
+.abtn .badge { min-width: 16px; height: 16px; padding: 0 5px; border-radius: 8px; background: var(--accent); color: var(--on-accent); font-size: 11px; line-height: 16px; text-align: center; }
+.combo { height: 32px; padding: 0 8px 0 11px; border-radius: 4px; background: var(--layer-strong); border: 1px solid var(--stroke); border-bottom-color: var(--stroke-strong);
+  display: flex; align-items: center; gap: 10px; }
+.vsep { width: 1px; height: 20px; background: var(--stroke-strong); margin: 0 4px; }
+.abtn.toggled { background: var(--subtle); }
+
+.work { display: grid; grid-template-columns: 1fr 300px; min-height: 0; }
+.work.noinfo { grid-template-columns: 1fr 0; }
+.canvas { position: relative; overflow: hidden; margin: 0 8px 8px 8px; border-radius: 8px; border: 1px solid var(--stroke);
+  background-color: var(--canvas); background-image: radial-gradient(var(--dot) 1.1px, transparent 1.4px); background-size: 24px 24px; }
+
+/* Werkzeugleiste */
+.tools { position: absolute; left: 12px; top: 12px; width: 52px; padding: 4px; border-radius: 8px; background: var(--layer-strong);
+  border: 1px solid var(--stroke-strong); box-shadow: var(--shadow-flyout); display: flex; flex-direction: column; gap: 2px; z-index: 3; }
+.tool { position: relative; height: 48px; border-radius: 4px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: 10px; line-height: 12px; color: var(--text-2); }
+.tool:hover { background: var(--subtle); }
+.tool.on { background: var(--subtle); color: var(--text); }
+.tool.on::before { content: ""; position: absolute; left: 0; top: 16px; width: 3px; height: 16px; border-radius: 2px; background: var(--accent); }
+.tools hr { border: 0; border-top: 1px solid var(--stroke-strong); margin: 3px 6px; }
+.tip { position: absolute; right: 12px; bottom: 54px; white-space: nowrap; padding: 6px 8px 8px; border-radius: 4px; background: var(--layer-strong); border: 1px solid var(--stroke-strong);
+  box-shadow: var(--shadow-flyout); font-size: 12px; line-height: 16px; z-index: 5; }
+.tip .k { color: var(--text-2); }
+
+/* Karten */
+.card { position: absolute; border-radius: 6px; padding: 9px 11px; font-size: 13px; line-height: 17px; box-shadow: var(--shadow-card); border: 1px solid; }
+.note.sand { background: var(--n-sand); border-color: var(--n-sand-l); color: var(--n-sand-t); }
+.note.sky { background: var(--n-sky); border-color: var(--n-sky-l); color: var(--n-sky-t); }
+.note.lav { background: var(--n-lav); border-color: var(--n-lav-l); color: var(--n-lav-t); }
+.note.peach { background: var(--n-peach); border-color: var(--n-peach-l); color: var(--n-peach-t); }
+.note.rose { background: var(--n-rose); border-color: var(--n-rose-l); color: var(--n-rose-t); }
+.card.sel { border: 2px solid var(--accent); padding: 8px 10px; }
+.card.sel::after { content: ""; position: absolute; right: -5px; bottom: -5px; width: 9px; height: 9px; border-radius: 2px; background: var(--card); border: 2px solid var(--accent); }
+.column { background: var(--n-sage); border-color: var(--n-sage-l); color: var(--n-sage-t); padding: 10px; }
+.column b { display: block; font-weight: 600; margin: 0 0 8px 2px; }
+.column .row { background: var(--card); color: var(--text); border-radius: 4px; padding: 8px 10px; margin-top: 6px; border: 1px solid var(--stroke); }
+.tasks { background: var(--card); border-color: var(--stroke-strong); color: var(--text); padding: 8px 10px; }
+.tasks .t { display: flex; align-items: center; gap: 8px; height: 24px; font-size: 13px; }
+.tasks .box { width: 16px; height: 16px; border-radius: 4px; border: 1px solid var(--text-3); flex: none; display: grid; place-items: center; }
+.tasks .done .box { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.tasks .done span { text-decoration: line-through; color: var(--text-3); }
+.tasks .due { margin-left: auto; font-size: 11px; color: var(--text-3); }
+.tasks .over { color: #C42B1C; }
+[data-theme="dark"] .tasks .over { color: #FF99A4; }
+.link { padding: 0; overflow: hidden; background: var(--card); border-color: var(--stroke-strong); color: var(--text); }
+.link .img { height: 104px; background:
+  radial-gradient(18px 18px at 78% 32%, #F7D774 96%, transparent 100%),
+  linear-gradient(170deg, transparent 52%, #8F5D8A 52.5%, #8F5D8A 66%, transparent 66.5%),
+  linear-gradient(185deg, transparent 58%, #B07AA6 58.5%),
+  linear-gradient(#8EC8EC, #CDE8F5); }
+.link .meta { padding: 8px 10px 10px; display: grid; gap: 1px; }
+.link .meta b { font-weight: 600; font-size: 13px; }
+.link .meta span { font-size: 11px; color: var(--text-3); }
+.audio { background: var(--card); border-color: var(--stroke-strong); color: var(--text); display: grid; grid-template-columns: 52px 1fr 32px; gap: 10px; align-items: center; padding: 8px; }
+.audio .cover { width: 52px; height: 52px; border-radius: 4px; background:
+  radial-gradient(9px 9px at 70% 35%, #F7D774 96%, transparent 100%),
+  linear-gradient(175deg, transparent 55%, #5B8F63 55.5%), linear-gradient(#E9B78B, #F3D6B5); }
+.audio b { font-weight: 600; font-size: 13px; display: block; }
+.audio small { color: var(--text-3); font-size: 11px; display: block; }
+.audio .bar { height: 3px; border-radius: 2px; background: var(--subtle); margin-top: 6px; position: relative; overflow: hidden; }
+.audio .bar::before { content: ""; position: absolute; inset: 0 60% 0 0; background: var(--accent); }
+.play { width: 32px; height: 32px; border-radius: 50%; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; }
+
+/* Zoom unten rechts wie in Windows-Karten-Apps */
+.zoom { position: absolute; right: 12px; bottom: 12px; display: flex; align-items: center; border-radius: 6px; background: var(--layer-strong);
+  border: 1px solid var(--stroke-strong); box-shadow: var(--shadow-flyout); padding: 2px; z-index: 3; }
+.zoom button { width: 32px; height: 28px; border-radius: 4px; display: grid; place-items: center; }
+.zoom button:hover { background: var(--subtle); }
+.zoom span { width: 48px; text-align: center; font-size: 12px; color: var(--text-2); }
+
+/* Detailbereich (am Mac: Informationen) */
+.info { margin: 0 8px 8px 0; border-radius: 8px; background: var(--layer-strong); border: 1px solid var(--stroke); padding: 16px; overflow: hidden; display: flex; flex-direction: column; gap: 4px; }
+.info h3 { margin: 0 0 8px; font: 600 14px/20px var(--font); }
+.info .group { background: var(--card); border: 1px solid var(--stroke); border-radius: 6px; margin-bottom: 8px; }
+.info .row { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; min-height: 44px; }
+.info .row + .row { border-top: 1px solid var(--stroke); }
+.info .lbl { font-size: 12px; color: var(--text-2); margin: 8px 2px 4px; }
+.swatches { display: flex; gap: 6px; }
+.swatches i { width: 20px; height: 20px; border-radius: 50%; border: 1px solid var(--stroke-strong); }
+.swatches i.on { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tgl { width: 40px; height: 20px; border-radius: 10px; border: 1px solid var(--text-2); position: relative; }
+.tgl::after { content: ""; position: absolute; left: 4px; top: 4px; width: 10px; height: 10px; border-radius: 50%; background: var(--text-2); }
+.tgl.on { background: var(--accent); border-color: var(--accent); }
+.tgl.on::after { left: 24px; background: var(--on-accent); }
+.date { font-size: 13px; padding: 4px 10px; border-radius: 4px; background: var(--layer-strong); border: 1px solid var(--stroke); border-bottom-color: var(--stroke-strong); }
+</style>
+
+<div class="switch" role="group" aria-label="Darstellung">
+  <button data-set="light" aria-pressed="true">Hell</button>
+  <button data-set="dark" aria-pressed="false">Dunkel</button>
+  <button data-set="info" aria-pressed="true">Details</button>
+</div>
+<div class="caption">Entwurf · Pinnwerk für Windows 11 · Fluent-Design</div>
+
+<div class="stage" id="stage">
+<div class="window">
+  <!-- Titelleiste mit Suche und Fensterknöpfen rechts -->
+  <div class="titlebar">
+    <div class="app">
+      <button class="back" aria-label="Zurück"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M10 3 5 8l5 5"/></svg></button>
+      <img src="icon.png" alt="">
+      <span>Pinnwerk</span>
+    </div>
+    <div class="search">
+      <span style="display:flex;gap:8px;align-items:center"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg>Boards und Karten durchsuchen</span>
+      <kbd>Strg+F</kbd>
+    </div>
+    <div class="caps">
+      <button aria-label="Minimieren"><svg width="10" height="10" viewBox="0 0 10 10"><path d="M0 5h10" stroke="currentColor"/></svg></button>
+      <button aria-label="Maximieren"><svg width="10" height="10" viewBox="0 0 10 10"><rect x=".5" y=".5" width="9" height="9" rx="1.5" fill="none" stroke="currentColor"/></svg></button>
+      <button class="close" aria-label="Schließen"><svg width="10" height="10" viewBox="0 0 10 10"><path d="M0 0l10 10M10 0 0 10" stroke="currentColor"/></svg></button>
+    </div>
+  </div>
+
+  <div class="body">
+    <!-- Navigationsbereich (am Mac: Seitenleiste) -->
+    <nav class="nav">
+      <div class="head">BOARDS<button aria-label="Neues Board (Strg+N)"><svg width="14" height="14" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.3"><path d="M8 2v12M2 8h12"/></svg></button></div>
+      <div class="tree">
+        <div class="item" style="--lvl:0"><svg class="chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2"><path d="m3 4.5 3 3 3-3"/></svg><svg class="ico" viewBox="0 0 16 16" fill="#2E7CD6"><path d="M2 9.5 14 4l-2.5 9-3-2.5L6 13l-.5-3.5z"/></svg>Reiseideen</div>
+        <div class="item" style="--lvl:1"><svg class="chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2"><path d="m3 4.5 3 3 3-3"/></svg><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="#5B6CD8" stroke-width="1.3"><rect x="2" y="4" width="9" height="9" rx="2"/><path d="M5 2.5h7a1.5 1.5 0 0 1 1.5 1.5v7"/></svg>Norwegen</div>
+        <div class="item" style="--lvl:2"><span class="chev"></span><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="#D2477A" stroke-width="1.3"><rect x="2" y="4" width="9" height="9" rx="2"/><path d="M5 2.5h7a1.5 1.5 0 0 1 1.5 1.5v7"/></svg>Bergen</div>
+        <div class="item" style="--lvl:0"><span class="chev"></span><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="#C07A2C" stroke-width="1.4"><path d="M5 2v12M3 2v4a2 2 0 0 0 4 0V2M11 14V2c1.7 1 2.5 3 2.5 5H11"/></svg>Küche</div>
+        <div class="item" style="--lvl:0"><span class="chev"></span><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="#7C5BD8" stroke-width="1.3"><path d="M8 4c-2-1.5-4-1.5-6-1v10c2-.5 4-.5 6 1 2-1.5 4-1.5 6-1V3c-2-.5-4-.5-6 1zM8 4v10"/></svg>Lesestoff</div>
+        <div class="item" style="--lvl:0"><span class="chev"></span><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="#2F9E62" stroke-width="1.3"><path d="M3 13c0-6 4-10 10-10 0 6-4 10-10 10zM3 13l6-6"/></svg>Ideen für das Gartenhaus</div>
+        <div class="item sel" style="--lvl:0"><span class="chev"></span><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="#E0503C" stroke-width="1.3"><path d="M8 13.5S2 10 2 6a3 3 0 0 1 6-1 3 3 0 0 1 6 1c0 4-6 7.5-6 7.5z"/></svg>Wochenende am See</div>
+        <div class="item" style="--lvl:0"><span class="chev"></span><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="#2E7CD6" stroke-width="1.3"><rect x="2" y="4" width="9" height="9" rx="2"/><path d="M5 2.5h7a1.5 1.5 0 0 1 1.5 1.5v7"/></svg>Hütte streichen</div>
+      </div>
+      <div class="foot">
+        <div class="item"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M2 9h3l1 2h4l1-2h3M2 9l2-5h8l2 5v4H2z"/></svg>Unsortiert<span class="count">3</span></div>
+        <div class="item"><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></svg>Einstellungen</div>
+      </div>
+    </nav>
+
+    <main class="content">
+      <!-- Befehlsleiste: Pfad, Zoom, Unsortiert, Details -->
+      <div class="cmdbar">
+        <div class="crumbs"><span class="p">Boards</span><span class="sep">›</span>Wochenende am See</div>
+        <div class="spacer"></div>
+        <button class="abtn"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M8 2v12M2 8h12"/></svg>Neu<svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2"><path d="m3 4.5 3 3 3-3"/></svg></button>
+        <button class="abtn"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M10 3 5 8l5 5" transform="scale(-1 1) translate(-16 0)"/><path d="M3 6.5a4.5 4.5 0 1 1 1 4"/><path d="M3 3v3.5h3.5"/></svg>Rückgängig</button>
+        <div class="vsep"></div>
+        <button class="abtn"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M2 9h3l1 2h4l1-2h3M2 9l2-5h8l2 5v4H2z"/></svg>Unsortiert<span class="badge">3</span></button>
+        <button class="abtn toggled" id="infoBtn"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M10 3v10"/></svg>Details</button>
+        <button class="abtn" aria-label="Mehr"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><circle cx="3.5" cy="8" r="1"/><circle cx="8" cy="8" r="1"/><circle cx="12.5" cy="8" r="1"/></svg></button>
+      </div>
+
+      <div class="work" id="work">
+        <div class="canvas">
+          <!-- Werkzeuge -->
+          <div class="tools" aria-label="Werkzeuge">
+            <button class="tool"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3 4.5h12M3 8h12M3 11.5h8"/></svg>Text</button>
+            <button class="tool on"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="#C07A2C" stroke-width="1.3"><rect x="3" y="3" width="12" height="12" rx="2"/><path d="M3 6.5h12M6 9.5h6M6 12h4"/></svg>Notiz</button>
+            <button class="tool"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="#2F9E62" stroke-width="1.3"><circle cx="5" cy="5" r="1.8"/><path d="m3.6 12.5 1.2 1.2 2-2.4"/><path d="M9 5h6M9 12.5h6"/></svg>Aufgaben</button>
+            <hr>
+            <button class="tool"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="#E0503C" stroke-width="1.4"><path d="M4 14 14 4M8 4h6v6"/></svg>Pfeil</button>
+            <button class="tool"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 15c3-1 3-4 5-5s4 1 5-1 0-4 2-5"/></svg>Stift</button>
+            <hr>
+            <button class="tool"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="#5B6CD8" stroke-width="1.3"><rect x="3" y="5" width="9" height="10" rx="2"/><path d="M6 3h7a2 2 0 0 1 2 2v7"/></svg>Board</button>
+            <button class="tool"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="#2F9E62" stroke-width="1.3"><rect x="3" y="4" width="12" height="10" rx="2"/><path d="M3 8h12"/></svg>Spalte</button>
+            <hr>
+            <button class="tool"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="#2E7CD6" stroke-width="1.4"><path d="M7.5 10.5a3 3 0 0 0 4.2 0l2.1-2.1a3 3 0 0 0-4.2-4.2l-.7.7M10.5 7.5a3 3 0 0 0-4.2 0L4.2 9.6a3 3 0 0 0 4.2 4.2l.7-.7"/></svg>Link</button>
+            <button class="tool"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="#D2477A" stroke-width="1.3"><rect x="3" y="4" width="12" height="10" rx="2"/><path d="m3 12 3.5-3 3 2.5 2-1.5L15 12"/><circle cx="11.5" cy="7" r="1"/></svg>Bild</button>
+            <button class="tool"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="#E0503C" stroke-width="1.4"><path d="M7 13V4l7-1.5v9"/><circle cx="5.5" cy="13" r="1.7"/><circle cx="12.5" cy="11.5" r="1.7"/></svg>Audio</button>
+            <button class="tool"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="#7C5BD8" stroke-width="1.3"><path d="M9 3a6 6 0 1 0 0 12c1 0 1.3-.8.8-1.6-.6-.9 0-2 1.2-2H13a2 2 0 0 0 2-2C15 5.7 12.3 3 9 3z"/><circle cx="6" cy="8" r=".9"/><circle cx="9" cy="6" r=".9"/><circle cx="12" cy="8" r=".9"/></svg>Farbe</button>
+          </div>
+          
+
+          <!-- Board -->
+          <svg style="position:absolute;inset:0;width:100%;height:100%;z-index:1;pointer-events:none" aria-hidden="true">
+            <defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 1 9 5 0 9" fill="none" stroke="var(--pen-red)" stroke-width="1.6"/></marker>
+            <marker id="ahg" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 1 9 5 0 9" fill="none" stroke="var(--text-2)" stroke-width="1.6"/></marker>
+            <marker id="ahb" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 1 9 5 0 9" fill="none" stroke="var(--pen-blue)" stroke-width="1.6"/></marker></defs>
+            <path d="M268 112 L340 120" stroke="var(--pen-red)" stroke-width="2" fill="none" marker-end="url(#ah)"/>
+            <path d="M190 166 L192 210" stroke="var(--text-2)" stroke-width="2" fill="none" marker-end="url(#ahg)"/>
+            <path d="M414 160 L416 222" stroke="var(--pen-blue)" stroke-width="2" fill="none" marker-end="url(#ahb)"/>
+            <ellipse cx="572" cy="116" rx="96" ry="54" fill="none" stroke="var(--pen-red)" stroke-width="4.5" transform="rotate(-3 572 116)"/>
+            <path d="M342 372 C 380 360, 420 384, 460 372 S 540 360, 580 372 S 650 384, 690 370" stroke="var(--pen-blue)" stroke-width="5" fill="none" stroke-linecap="round"/>
+          </svg>
+          <div class="card note sand" style="left:110px;top:66px;width:156px;height:100px;z-index:2">Idee<br>Wochenende am See, Zelt und Kanu mitnehmen</div>
+          <div class="card note sky" style="left:344px;top:76px;width:146px;height:84px;z-index:2">Wetter prüfen: Samstag sonnig, Sonntag Regen</div>
+          <div class="card note lav" style="left:506px;top:82px;width:132px;height:70px;z-index:2">Playlist für die Fahrt</div>
+          <div class="card column" style="left:110px;top:212px;width:178px;z-index:2"><b>Packliste</b><div class="row">Schlafsack</div><div class="row">Gaskocher</div><div class="row">Taschenlampe</div></div>
+          <div class="card note peach sel" style="left:350px;top:226px;width:140px;height:82px;z-index:2">Anna fragen, ob sie mitkommt</div>
+          <div class="card note rose" style="left:540px;top:210px;width:132px;height:84px;z-index:2">Brot, Käse und Erdbeeren vom Markt</div>
+          <div class="card tasks" style="left:350px;top:500px;width:250px;z-index:2">
+            <div class="t done"><i class="box"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m2 5 2 2 4-4.5"/></svg></i><span>Zelt einpacken</span></div>
+            <div class="t"><i class="box"></i><span>Kanu reservieren</span><em class="due over">Gestern</em></div>
+            <div class="t"><i class="box"></i><span>Tanken</span><em class="due">Fr., 17:00</em></div>
+            <div class="t"><i class="box"></i><span>Grillkohle</span></div>
+          </div>
+          <div class="card link" style="left:110px;top:410px;width:210px;z-index:2"><div class="img"></div><div class="meta"><b>Zeltplatz am Seeufer</b><span>beispiel-see.de</span></div></div>
+          <div class="card audio" style="left:350px;top:410px;width:250px;z-index:2">
+            <div class="cover"></div>
+            <div><b>Lagerfeuer am Abend</b><small>Die Wanderer · 1:14 / 3:07</small><div class="bar"></div></div>
+            <span class="play"><svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor"><rect x="2.5" y="2" width="2.4" height="8" rx=".6"/><rect x="7.1" y="2" width="2.4" height="8" rx=".6"/></svg></span>
+          </div>
+
+          <div class="tip">Alles zeigen <span class="k">(Strg+9)</span></div>
+          <div class="zoom">
+            <button aria-label="Verkleinern (Strg+Minus)"><svg width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.2"><path d="M2 6h8"/></svg></button>
+            <span>100 %</span>
+            <button aria-label="Vergrößern (Strg+Plus)"><svg width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.2"><path d="M2 6h8M6 2v8"/></svg></button>
+            <button aria-label="Alles zeigen (Strg+9)"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/></svg></button>
+          </div>
+        </div>
+
+        <!-- Detailbereich -->
+        <aside class="info" id="info">
+          <h3>Notizzettel</h3>
+          <div class="lbl">Farbe</div>
+          <div class="group"><div class="row"><div class="swatches"><i style="background:var(--card)"></i><i style="background:#F7E3BF"></i><i style="background:#D6EEDF"></i><i style="background:#DBE8FB"></i><i class="on" style="background:#F8D9CF"></i><i style="background:#E6E0FA"></i><i style="background:#F9DBE6"></i></div></div></div>
+          <div class="lbl">Verhalten</div>
+          <div class="group">
+            <div class="row">Position fixieren<span class="tgl"></span></div>
+            <div class="row">Erinnern<span class="tgl on"></span></div>
+            <div class="row">Fällig am<span class="date">Sa., 6. Dez. 09:00</span></div>
+          </div>
+          <div class="lbl">Tastenkürzel</div>
+          <div class="group">
+            <div class="row" style="font-size:13px">Duplizieren<span style="color:var(--text-2)">Strg+D</span></div>
+            <div class="row" style="font-size:13px">Löschen<span style="color:var(--text-2)">Entf</span></div>
+          </div>
+        </aside>
+      </div>
+    </main>
+  </div>
+</div>
+</div>
+
+<script>
+// Hell/Dunkel und Detailbereich umschalten; Fenster an die Größe des Browsers anpassen.
+const root = document.documentElement, work = document.getElementById('work');
+document.querySelectorAll('.switch button').forEach(b => b.addEventListener('click', () => {
+  const k = b.dataset.set;
+  if (k === 'info') {
+    const on = b.getAttribute('aria-pressed') !== 'true';
+    b.setAttribute('aria-pressed', on); work.classList.toggle('noinfo', !on);
+    document.getElementById('info').style.display = on ? '' : 'none';
+    document.getElementById('infoBtn').classList.toggle('toggled', on);
+    return;
+  }
+  root.dataset.theme = k;
+  document.querySelectorAll('[data-set="light"],[data-set="dark"]').forEach(x => x.setAttribute('aria-pressed', x.dataset.set === k));
+}));
+function fit() {
+  const s = Math.min((innerWidth - 40) / 1280, (innerHeight - 60) / 800, 1.25);
+  document.getElementById('stage').style.transform = `scale(${s})`;
+}
+addEventListener('resize', fit); fit();
+</script>
+</html>

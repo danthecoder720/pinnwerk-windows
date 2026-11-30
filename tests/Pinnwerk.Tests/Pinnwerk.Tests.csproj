@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Eigener kleiner Testläufer ohne fremde Bibliothek. Jeder Test bekommt einen eigenen Temp-Ordner. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Pinnwerk.Core\Pinnwerk.Core.csproj" />
+  </ItemGroup>
+</Project>
