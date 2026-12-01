@@ -16,7 +16,7 @@ using Pinnwerk.Core;
 
 namespace Pinnwerk.App;
 
-/// Hauptfenster: Titelleiste mit Suche, Boards links, Befehlsleiste, Fläche und Details rechts.
+/// Hauptfenster: Titelleiste mit Suche, Boards links, Befehlsleiste, Fläche, „Unsortiert“ und Details rechts.
 sealed partial class MainWindow : AppWindow
 {
     readonly Store store;
@@ -29,15 +29,20 @@ sealed partial class MainWindow : AppWindow
     readonly TextBox search = new();
     readonly StackPanel crumb = new() { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
     readonly Canvas overlay = new();
-    readonly Border rail = new(), zoomBar = new(), details = new();
+    readonly Border rail = new(), zoomBar = new(), details = new(), penBar = new(), hintBar = new();
+    readonly TextBlock hintText = new() { VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap, MaxWidth = 560 };
     readonly StackPanel detailsBody = new() { Margin = new Thickness(20, 12, 20, 20) };
     readonly TextBlock paneTitle = new() { Text = "BOARDS", FontSize = 12, FontWeight = FontWeight.SemiBold, Opacity = 0.7, VerticalAlignment = VerticalAlignment.Center };
     readonly TextBlock zoomLabel = new() { VerticalAlignment = VerticalAlignment.Center, MinWidth = 44, TextAlignment = TextAlignment.Center };
     readonly TextBlock saveError = new() { IsVisible = false, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0) };
     readonly Control emptyHint, noBoards;
     Button undoButton = null!, redoButton = null!;
-    readonly ToggleButton detailsButton = new();
+    readonly ToggleButton detailsButton = new(), inboxButton = new();
+    readonly TextBlock inboxCount = new() { FontSize = 11, VerticalAlignment = VerticalAlignment.Center };
     readonly DispatcherTimer saveTimer = new() { Interval = TimeSpan.FromMilliseconds(700) };
+    readonly DispatcherTimer hintTimer = new() { Interval = TimeSpan.FromSeconds(4) };
+    readonly DispatcherTimer clockTimer = new() { Interval = TimeSpan.FromSeconds(30) };
+    readonly DispatcherTimer audioTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
 
     TextBox? editor;
     Guid? editingId;
@@ -50,7 +55,9 @@ sealed partial class MainWindow : AppWindow
         this.opt = opt;
         readOnly = opt.Snapshot != null;
         ed = new BoardEditor(data);
-        canvas = new BoardCanvas(ed);
+        canvas = new BoardCanvas(ed, store.Media);
+        canvas.PenName = data.Settings.Pen;
+        canvas.PenColor = data.Settings.PenColors.TryGetValue(canvas.PenName, out var pc) ? pc : Pens.Of(canvas.PenName).DefaultColor;
 
         Title = "Pinnwerk";
         Width = opt.Width; Height = opt.Height;
@@ -79,15 +86,30 @@ sealed partial class MainWindow : AppWindow
         ed.SelectionChanged += () => { RefreshSelection(); };
         canvas.ViewChanged += () => { MarkDirty(); UpdateZoomLabel(); PlaceEditor(); };
         canvas.EditRequested += BeginEdit;
+        canvas.ActivateRequested += Activate;
+        canvas.PlayRequested += Play;
         canvas.MenuRequested += ShowCanvasMenu;
         canvas.Pressed += EndEdit;
+        canvas.ToolChanged += () => { UpdateRail(); UpdateHint(); };
+        canvas.Notice += ShowNotice;
+        canvas.FilesDropped += (files, at) => AddFiles(files, at.X, at.Y);
+        canvas.TextDropped += (text, at) => PasteText(text, at.X, at.Y, smart: true);
+        canvas.InboxDropped += (id, at) => { if (ed.Board?.Card(id) is Card c) ed.PlaceFromInbox(c, at.X, at.Y); };
         saveTimer.Tick += (_, _) => { saveTimer.Stop(); SaveNow(); };
-        Closing += (_, _) => { EndEdit(); SaveNow(); };
+        hintTimer.Tick += (_, _) => { hintTimer.Stop(); notice = null; UpdateHint(); };
+        clockTimer.Tick += (_, _) => { CheckReminders(); RunAutoBackup(false); };
+        audioTimer.Tick += (_, _) => { if (canvas.Audio.Card != null) canvas.InvalidateVisual(); else audioTimer.Stop(); };
+        Closing += (_, _) => { EndEdit(); canvas.Audio.Stop(); SaveNow(); StopIntegration(); };
         Opened += OnOpened;
         ActualThemeVariantChanged += (_, _) => { navSignature = ""; RefreshAll(); };
 
-        details.IsVisible = opt.Details;
-        detailsButton.IsChecked = opt.Details;
+        if (opt.Board is { } boardName && data.Boards.FirstOrDefault(b => b.Name.Equals(boardName, StringComparison.CurrentCultureIgnoreCase)) is Board start)
+            ed.Open(start);
+        var showDetails = opt.Details || (!readOnly && data.Settings.DetailsOpen);
+        details.IsVisible = showDetails;
+        detailsButton.IsChecked = showDetails;
+        inboxPanel.IsVisible = opt.Inbox;
+        inboxButton.IsChecked = opt.Inbox;
         RefreshAll();
     }
 
@@ -100,21 +122,41 @@ sealed partial class MainWindow : AppWindow
         if (opt.Snapshot is { } path)
         {
             await Task.Delay(300);
-            if (opt.Select && ed.Board?.Cards.Count > 0) ed.Select(new[] { ed.Board.Cards[0].Id });
+            if (opt.Select && ed.Board?.OnCanvas.FirstOrDefault(c => !c.IsArrow) is Card first) ed.Select(new[] { first.Id });
+            if (opt.Tool is { } t) SetTool(t);
+            await Task.Delay(300);
+            if (opt.Trash) ShowTrash();
+            if (opt.Templates) ShowTemplates();
+            if (opt.QuickNote) OpenQuickNote("Packliste: Sonnencreme, Badetuch");
             await Task.Delay(900);
             var scale = double.TryParse(Environment.GetEnvironmentVariable("PINNWERK_SNAPSHOT_SCALE"), System.Globalization.CultureInfo.InvariantCulture, out var sc) ? sc : 1.0;
             var size = new PixelSize((int)(ClientSize.Width * scale), (int)(ClientSize.Height * scale));
             using var bmp = new RenderTargetBitmap(size, new Vector(96 * scale, 96 * scale));
             bmp.Render(this);
+            // Offene Dialoge liegen in einer eigenen Ebene über dem Fenster und werden mitgezeichnet.
             bmp.Save(path);
+            if (quickNote is { } qn)
+            {
+                var qsize = new PixelSize((int)(qn.ClientSize.Width * scale), (int)(qn.ClientSize.Height * scale));
+                using var qbmp = new RenderTargetBitmap(qsize, new Vector(96 * scale, 96 * scale));
+                qbmp.Render(qn);
+                qbmp.Save(Path.ChangeExtension(path, null) + "-quicknote.png");
+                qn.Close();
+            }
             Console.WriteLine($"SNAPSHOT {path}");
             Close();
             return;
         }
 
         canvas.Focus();
-        if (store.LoadNotice is { } notice)
-            await new ContentDialog { Title = "Daten wiederhergestellt", Content = new TextBlock { Text = notice, TextWrapping = TextWrapping.Wrap, MaxWidth = 420 }, CloseButtonText = "OK" }.ShowAsync(this);
+        clockTimer.Start();
+        StartIntegration();
+        CheckReminders();
+        RunAutoBackup(false);
+        if (opt.Note is { } note) AddQuickNote(note);
+        if (opt.Files.Count > 0) ReceiveFiles(opt.Files);
+        if (store.LoadNotice is { } loadNotice)
+            await new ContentDialog { Title = "Daten wiederhergestellt", Content = new TextBlock { Text = loadNotice, TextWrapping = TextWrapping.Wrap, MaxWidth = 420 }, CloseButtonText = "OK" }.ShowAsync(this);
     }
 
     // MARK: Aufbau
@@ -134,6 +176,7 @@ sealed partial class MainWindow : AppWindow
         nav.IsBackButtonVisible = false;
         nav.Content = BuildContent();
         nav.SelectionChanged += OnNavSelection;
+        nav.ItemInvoked += OnNavInvoked;
         var paneHead = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(16, 4, 8, 4) };
         paneHead.Children.Add(paneTitle);
         var add = Build.IconButton(Icons.Plus, "Neues Board (Strg+Umschalt+N)", () => NewBoard(null));
@@ -181,7 +224,7 @@ sealed partial class MainWindow : AppWindow
         var grid = new Grid { RowDefinitions = new RowDefinitions("52,*") };
         grid.Children.Add(BuildCommandBar());
 
-        var body = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        var body = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
         Grid.SetRow(body, 1);
         grid.Children.Add(body);
 
@@ -189,17 +232,23 @@ sealed partial class MainWindow : AppWindow
         host.Children.Add(canvas);
         host.Children.Add(overlay);
         host.Children.Add(BuildRail());
+        host.Children.Add(BuildPenBar());
         host.Children.Add(BuildZoomBar());
+        host.Children.Add(BuildHintBar());
         host.Children.Add(emptyHint);
         host.Children.Add(noBoards);
         body.Children.Add(host);
+
+        BuildInboxPanel();
+        Grid.SetColumn(inboxPanel, 1);
+        body.Children.Add(inboxPanel);
 
         details.Width = 300;
         details.BorderThickness = new Thickness(1, 0, 0, 0);
         details[!Border.BorderBrushProperty] = new DynamicResourceExtension("DividerStrokeColorDefaultBrush");
         details[!Border.BackgroundProperty] = new DynamicResourceExtension("LayerFillColorDefaultBrush");
         details.Child = new ScrollViewer { Content = detailsBody, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-        Grid.SetColumn(details, 1);
+        Grid.SetColumn(details, 2);
         body.Children.Add(details);
         return grid;
     }
@@ -215,9 +264,15 @@ sealed partial class MainWindow : AppWindow
         var newMenu = new MenuFlyout();
         newMenu.Items.Add(Build.Item("Textkarte", "Strg+N", () => NewCard(CardKind.Text), icon: Icons.Text));
         newMenu.Items.Add(Build.Item("Notiz", "Strg+Umschalt+M", () => NewCard(CardKind.Note), icon: Icons.Note));
+        newMenu.Items.Add(Build.Item("Aufgabenliste", "Strg+Umschalt+L", () => NewCard(CardKind.Tasks), icon: Icons.Tasks));
+        newMenu.Items.Add(Build.Item("Link …", "Strg+Umschalt+K", () => _ = AskLink(), icon: Icons.Link));
+        newMenu.Items.Add(Build.Item("Bild …", null, () => _ = PickFiles(true), icon: Icons.Image));
+        newMenu.Items.Add(Build.Item("Audio …", null, () => _ = PickFiles(false), icon: Icons.Audio));
         newMenu.Items.Add(new Separator());
         newMenu.Items.Add(Build.Item("Board", "Strg+Umschalt+N", () => NewBoard(null), icon: Icons.Board));
-        newMenu.Items.Add(Build.Item("Unterboard im aktuellen Board", null, () => NewBoard(ed.Board?.Id)));
+        newMenu.Items.Add(Build.Item("Unterboard hier", "Strg+Umschalt+B", NewSubBoardCard, ed.Board != null));
+        newMenu.Items.Add(Build.Item("Aus Vorlage …", null, ShowTemplates, icon: Icons.Template));
+        newMenu.Items.Add(Build.Item("Schnell-Notiz …", "Strg+Alt+N", () => OpenQuickNote(), icon: Icons.Bolt));
         newButton.Flyout = newMenu;
         actions.Children.Add(newButton);
 
@@ -227,9 +282,20 @@ sealed partial class MainWindow : AppWindow
         actions.Children.Add(redoButton);
         actions.Children.Add(Divider());
 
-        var inbox = Build.IconButton(Icons.Inbox, "Unsortiert: kommt in Phase W2", () => { }, "Unsortiert");
-        inbox.IsEnabled = false;
-        actions.Children.Add(inbox);
+        var ic = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        ic.Children.Add(new Glyph(Icons.Inbox, 16) { VerticalAlignment = VerticalAlignment.Center });
+        ic.Children.Add(new TextBlock { Text = "Unsortiert", VerticalAlignment = VerticalAlignment.Center });
+        var pill = new Border { CornerRadius = new CornerRadius(8), Padding = new Thickness(6, 0), MinWidth = 18, Child = inboxCount };
+        pill[!Border.BackgroundProperty] = new DynamicResourceExtension("ControlFillColorSecondaryBrush");
+        inboxCount.HorizontalAlignment = HorizontalAlignment.Center;
+        ic.Children.Add(pill);
+        inboxButton.Content = ic;
+        inboxButton.Padding = new Thickness(10, 7, 12, 7);
+        inboxButton.Margin = new Thickness(2, 0);
+        inboxButton.VerticalAlignment = VerticalAlignment.Center;
+        ToolTip.SetTip(inboxButton, "Unsortiert: Karten, die noch keinen Platz auf der Fläche haben (Strg+Umschalt+U)");
+        inboxButton.IsCheckedChanged += (_, _) => { inboxPanel.IsVisible = inboxButton.IsChecked == true; UpdateInbox(); };
+        actions.Children.Add(inboxButton);
 
         var dc = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         dc.Children.Add(new Glyph(Icons.Details, 16) { VerticalAlignment = VerticalAlignment.Center });
@@ -239,7 +305,12 @@ sealed partial class MainWindow : AppWindow
         detailsButton.Margin = new Thickness(2, 0);
         detailsButton.VerticalAlignment = VerticalAlignment.Center;
         ToolTip.SetTip(detailsButton, "Details ein- oder ausblenden (Strg+I)");
-        detailsButton.IsCheckedChanged += (_, _) => { details.IsVisible = detailsButton.IsChecked == true; UpdateDetails(); };
+        detailsButton.IsCheckedChanged += (_, _) =>
+        {
+            details.IsVisible = detailsButton.IsChecked == true;
+            if (!readOnly && ed.Data.Settings.DetailsOpen != details.IsVisible) { ed.Data.Settings.DetailsOpen = details.IsVisible; MarkDirty(); }
+            UpdateDetails();
+        };
         actions.Children.Add(detailsButton);
 
         var more = Build.IconButton(Icons.More, "Weitere Befehle", () => { });
@@ -247,6 +318,15 @@ sealed partial class MainWindow : AppWindow
         moreMenu.Items.Add(Build.Item("Alles zeigen", "Strg+9", canvas.ShowAll, icon: Icons.Fit));
         moreMenu.Items.Add(Build.Item("Originalgröße (100 %)", "Strg+0", canvas.ZoomReset));
         moreMenu.Items.Add(new Separator());
+        moreMenu.Items.Add(Build.Item("Papierkorb …", null, ShowTrash, icon: Icons.Trash));
+        moreMenu.Items.Add(Build.Item("Vorlagen …", null, ShowTemplates, icon: Icons.Template));
+        moreMenu.Items.Add(Build.Item("Board als Vorlage sichern …", null, () => _ = SaveAsTemplate()));
+        moreMenu.Items.Add(new Separator());
+        moreMenu.Items.Add(Build.Item("Sicherung exportieren …", null, () => _ = ExportBackup(), icon: Icons.Backup));
+        moreMenu.Items.Add(Build.Item("Sicherung wiederherstellen …", null, () => _ = ImportBackup()));
+        moreMenu.Items.Add(Build.Item("Automatische Sicherung …", null, ShowAutoBackup));
+        moreMenu.Items.Add(new Separator());
+        moreMenu.Items.Add(Build.Item("Schnell-Notiz und „Senden an“ …", null, ShowCaptureSettings, icon: Icons.Send));
         moreMenu.Items.Add(Build.Item("Tastenkürzel", "F1", ShowShortcuts));
         moreMenu.Items.Add(Build.Item("Datenordner öffnen", null, OpenDataFolder));
         moreMenu.Items.Add(Build.Item("Über Pinnwerk", null, ShowAbout));
@@ -266,46 +346,6 @@ sealed partial class MainWindow : AppWindow
         Width = 1, Height = 20, Margin = new Thickness(6, 0), VerticalAlignment = VerticalAlignment.Center,
         [!Border.BackgroundProperty] = new DynamicResourceExtension("DividerStrokeColorDefaultBrush"),
     };
-
-    Control BuildRail()
-    {
-        var stack = new StackPanel { Spacing = 2 };
-        void Tool(string icon, string name, string? keys, Action? action, string? phase = null)
-        {
-            var tip = phase != null ? $"{name}: kommt in Phase {phase}" : keys != null ? $"{name} anlegen ({keys})" : name;
-            var b = Build.IconButton(icon, tip, action ?? (() => { }));
-            b.Padding = new Thickness(9);
-            b.IsEnabled = phase == null;
-            stack.Children.Add(b);
-        }
-        void Sep() => stack.Children.Add(new Border
-        {
-            Height = 1, Margin = new Thickness(8, 4),
-            [!Border.BackgroundProperty] = new DynamicResourceExtension("DividerStrokeColorDefaultBrush"),
-        });
-        Tool(Icons.Text, "Textkarte", "Strg+N", () => NewCard(CardKind.Text));
-        Tool(Icons.Note, "Notiz", "Strg+Umschalt+M", () => NewCard(CardKind.Note));
-        Tool(Icons.Tasks, "Aufgabenliste", null, null, "W5");
-        Sep();
-        Tool(Icons.Arrow, "Pfeil", null, null, "W2");
-        Tool(Icons.Pen, "Stift", null, null, "W4");
-        Sep();
-        Tool(Icons.Board, "Board", null, null, "W2");
-        Tool(Icons.Column, "Spalte", null, null, "W2");
-        Sep();
-        Tool(Icons.Link, "Link", null, null, "W3");
-        Tool(Icons.Image, "Bild", null, null, "W3");
-        Tool(Icons.Audio, "Audio", null, null, "W3");
-        Tool(Icons.Palette, "Farbkarte", null, null, "W5");
-
-        Floating(rail);
-        rail.Child = stack;
-        rail.Padding = new Thickness(4);
-        rail.HorizontalAlignment = HorizontalAlignment.Left;
-        rail.VerticalAlignment = VerticalAlignment.Center;
-        rail.Margin = new Thickness(16, 0, 0, 0);
-        return rail;
-    }
 
     Control BuildZoomBar()
     {
@@ -332,7 +372,20 @@ sealed partial class MainWindow : AppWindow
         return zoomBar;
     }
 
-    /// Schwebende Leiste über der Fläche (Werkzeuge, Zoom).
+    Control BuildHintBar()
+    {
+        Floating(hintBar);
+        hintBar.Child = hintText;
+        hintBar.Padding = new Thickness(14, 8);
+        hintBar.HorizontalAlignment = HorizontalAlignment.Center;
+        hintBar.VerticalAlignment = VerticalAlignment.Bottom;
+        hintBar.Margin = new Thickness(0, 0, 0, 16);
+        hintBar.IsHitTestVisible = false;
+        hintBar.IsVisible = false;
+        return hintBar;
+    }
+
+    /// Schwebende Leiste über der Fläche (Werkzeuge, Zoom, Hinweise).
     static void Floating(Border b)
     {
         b.CornerRadius = new CornerRadius(8);
@@ -346,7 +399,7 @@ sealed partial class MainWindow : AppWindow
     {
         var s = new StackPanel { Spacing = 6, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false, Opacity = 0.65 };
         s.Children.Add(new TextBlock { Text = "Dieses Board ist noch leer", FontSize = 16, FontWeight = FontWeight.SemiBold, HorizontalAlignment = HorizontalAlignment.Center });
-        s.Children.Add(new TextBlock { Text = "Doppelklicke auf die Fläche für eine Textkarte oder nimm links ein Werkzeug.", HorizontalAlignment = HorizontalAlignment.Center });
+        s.Children.Add(new TextBlock { Text = "Doppelklicke auf die Fläche für eine Textkarte, nimm links ein Werkzeug oder ziehe Bilder hierher.", HorizontalAlignment = HorizontalAlignment.Center });
         return s;
     }
 
@@ -356,10 +409,15 @@ sealed partial class MainWindow : AppWindow
         s.Children.Add(new Glyph(Icons.BoardTile, 48) { HorizontalAlignment = HorizontalAlignment.Center, Opacity = 0.5 });
         s.Children.Add(new TextBlock { Text = "Noch keine Boards", FontSize = 20, FontWeight = FontWeight.SemiBold, HorizontalAlignment = HorizontalAlignment.Center });
         s.Children.Add(new TextBlock { Text = "Ein Board ist eine freie Fläche für Notizen, Ideen und Pläne.", TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, Opacity = 0.7 });
-        var b = new Button { Content = "Neues Board", HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 8, 0, 0) };
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 8, 0, 0) };
+        var b = new Button { Content = "Neues Board" };
         b.Classes.Add("accent");
         b.Click += (_, _) => NewBoard(null);
-        s.Children.Add(b);
+        var t = new Button { Content = "Aus Vorlage …" };
+        t.Click += (_, _) => ShowTemplates();
+        row.Children.Add(b);
+        row.Children.Add(t);
+        s.Children.Add(row);
         return s;
     }
 
@@ -375,12 +433,15 @@ sealed partial class MainWindow : AppWindow
     {
         var has = ed.Board != null;
         rail.IsVisible = zoomBar.IsVisible = has;
+        penBar.IsVisible = has && canvas.Tool is Tool.Pen or Tool.Eraser;
         noBoards.IsVisible = !has;
         emptyHint.IsVisible = has && ed.Board!.Cards.Count == 0 && editor == null;
         UpdateCrumb();
         UpdateUndo();
         UpdateZoomLabel();
+        UpdateInbox();
         UpdateDetails();
+        UpdateHint();
         SyncNavSelection();
         canvas.InvalidateVisual();
     }
@@ -395,12 +456,21 @@ sealed partial class MainWindow : AppWindow
         {
             crumb.Children.Add(new Glyph(Icons.Chevron, 12) { Opacity = 0.5, VerticalAlignment = VerticalAlignment.Center });
             var last = b == path[^1];
-            crumb.Children.Add(new TextBlock
+            var t = new TextBlock
             {
                 Text = b.Name, FontSize = 14, VerticalAlignment = VerticalAlignment.Center,
                 FontWeight = last ? FontWeight.SemiBold : FontWeight.Normal, Opacity = last ? 1 : 0.62,
                 TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 280,
-            });
+            };
+            if (!last)
+            {
+                var target = b;
+                var btn = new Button { Content = t, Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(2, 2) };
+                ToolTip.SetTip(btn, $"„{b.Name}“ öffnen");
+                btn.Click += (_, _) => OpenBoard(target);
+                crumb.Children.Add(btn);
+            }
+            else crumb.Children.Add(t);
         }
     }
 
@@ -414,13 +484,41 @@ sealed partial class MainWindow : AppWindow
 
     void UpdateZoomLabel() => zoomLabel.Text = ed.Board is { } b ? $"{Math.Round(b.Zoom * 100)} %" : "";
 
+    // MARK: Hinweise
+
+    string? notice;
+
+    void ShowNotice(string text)
+    {
+        notice = text;
+        hintTimer.Stop();
+        hintTimer.Start();
+        UpdateHint();
+    }
+
+    void UpdateHint()
+    {
+        var text = notice ?? canvas.Tool switch
+        {
+            Tool.Arrow => "Pfeil: von einer Karte auf eine andere ziehen. Esc beendet.",
+            Tool.Pen => $"{Pens.Of(canvas.PenName).Title}: auf der Fläche zeichnen. 1–3 wechselt den Stift, 4 radiert, Esc beendet.",
+            Tool.Eraser => "Radierer: über Striche fahren. Esc beendet.",
+            _ => editor != null && EditingCard is Card c && IsMindmapNode(c)
+                ? "Mindmap: Tab legt eine Kind-Karte an, Enter eine Geschwister-Karte, Umschalt+Enter macht eine neue Zeile."
+                : null,
+        };
+        hintText.Text = text ?? "";
+        hintBar.IsVisible = text != null && ed.Board != null;
+    }
+
     // MARK: Navigation
 
     void RebuildNav()
     {
         var q = search.Text?.Trim() ?? "";
-        var sig = string.Join("|", ed.Data.Boards.Select(b => $"{b.Id}:{b.Name}:{b.ParentId}:{b.Color}:{b.Order}")) + "#" + q
-            + (q.Length > 0 ? "#" + string.Join(",", ed.Data.Boards.Select(b => b.Cards.Count)) : "");
+        var sig = string.Join("|", ed.Data.Boards.Select(b => $"{b.Id}:{b.Name}:{b.ParentId}:{b.Color}:{b.Symbol}:{b.Order}")) + "#" + q
+            + "#" + ed.Data.Trash.Count
+            + (q.Length > 0 ? "#" + string.Join(",", ed.Data.Boards.Select(b => b.Cards.Count + ":" + b.Cards.Sum(c => c.Text.Length))) : "");
         if (sig == navSignature && nav.MenuItems.Count > 0) { SyncNavSelection(); return; }
         navSignature = sig;
         syncingNav = true;
@@ -430,11 +528,12 @@ sealed partial class MainWindow : AppWindow
 
         if (q.Length > 0)
         {
-            var hits = ed.Data.Boards.Where(b => b.Name.Contains(q, StringComparison.CurrentCultureIgnoreCase)
-                || b.Cards.Any(c => c.Text.Contains(q, StringComparison.CurrentCultureIgnoreCase))).ToList();
+            bool Hit(Card c) => c.Text.Contains(q, StringComparison.CurrentCultureIgnoreCase) || c.LinkTitle.Contains(q, StringComparison.CurrentCultureIgnoreCase)
+                || (c.Items?.Any(i => i.Text.Contains(q, StringComparison.CurrentCultureIgnoreCase)) ?? false);
+            var hits = ed.Data.Boards.Where(b => b.Name.Contains(q, StringComparison.CurrentCultureIgnoreCase) || b.Cards.Any(Hit)).ToList();
             foreach (var b in hits)
             {
-                var n = b.Cards.Count(c => c.Text.Contains(q, StringComparison.CurrentCultureIgnoreCase));
+                var n = b.Cards.Count(Hit);
                 nav.MenuItems.Add(MakeItem(b, false, n > 0 ? $"{b.Name}  ·  {n} {(n == 1 ? "Karte" : "Karten")}" : null));
             }
             if (hits.Count == 0)
@@ -446,14 +545,13 @@ sealed partial class MainWindow : AppWindow
         }
 
         nav.FooterMenuItems.Clear();
-        var unsorted = new NavigationViewItem
+        var trash = new NavigationViewItem
         {
-            Content = "Unsortiert", IsEnabled = false, SelectsOnInvoked = false,
-            IconSource = new PathIconSource { Data = Geometry.Parse(Icons.Inbox) },
+            Content = ed.Data.Trash.Count > 0 ? $"Papierkorb ({ed.Data.Trash.Count})" : "Papierkorb", SelectsOnInvoked = false, Tag = "trash",
+            IconSource = new PathIconSource { Data = Geometry.Parse(Icons.Trash) },
         };
-        ToolTip.SetTip(unsorted, "Kommt in Phase W2");
-        ToolTip.SetShowOnDisabled(unsorted, true);
-        nav.FooterMenuItems.Add(unsorted);
+        ToolTip.SetTip(trash, "Gelöschte Karten und Boards 30 Tage lang zurückholen");
+        nav.FooterMenuItems.Add(trash);
 
         syncingNav = false;
         SyncNavSelection();
@@ -465,7 +563,7 @@ sealed partial class MainWindow : AppWindow
         {
             Content = label ?? b.Name,
             Tag = b.Id,
-            IconSource = new PathIconSource { Data = Geometry.Parse(Icons.BoardTile), Foreground = Tokens.Brush(Palette.Board(b.Color)) },
+            IconSource = new PathIconSource { Data = Geometry.Parse(b.Symbol.Length > 0 ? SymbolIcons.Of(b.Symbol) : Icons.BoardTile), Foreground = Tokens.Brush(Palette.Board(b.Color)) },
             ContextMenu = BoardMenu(b.Id),
         };
         if (children)
@@ -503,22 +601,18 @@ sealed partial class MainWindow : AppWindow
         if (e.SelectedItem is NavigationViewItem { Tag: Guid id } && ed.Data.Find(id) is Board b) OpenBoard(b);
     }
 
+    void OnNavInvoked(object? sender, NavigationViewItemInvokedEventArgs e)
+    {
+        if (e.InvokedItemContainer is NavigationViewItem { Tag: "trash" }) ShowTrash();
+    }
+
     void OpenBoard(Board b)
     {
         EndEdit();
+        canvas.Tool = Tool.Select;
         ed.Open(b);
         MarkDirty();
         RefreshSelection();
-    }
-
-    ContextMenu BoardMenu(Guid id)
-    {
-        var m = new ContextMenu();
-        m.Items.Add(Build.Item("Umbenennen …", "F2", () => { if (ed.Data.Find(id) is Board b) _ = Rename(b); }));
-        m.Items.Add(Build.Item("Neues Unterboard …", null, () => NewBoard(id)));
-        m.Items.Add(new Separator());
-        m.Items.Add(Build.Item("Löschen …", null, () => { if (ed.Data.Find(id) is Board b) _ = ConfirmDelete(b); }, icon: Icons.Trash));
-        return m;
     }
 
     // MARK: Boards
@@ -532,6 +626,18 @@ sealed partial class MainWindow : AppWindow
         canvas.Focus();
     }
 
+    /// Unterboard als Karte auf der aktuellen Fläche (Doppelklick öffnet es).
+    async void NewSubBoardCard()
+    {
+        EndEdit();
+        if (ed.Board is null) return;
+        var name = await AskName("Neues Unterboard", "Neues Board", "Anlegen");
+        if (string.IsNullOrWhiteSpace(name)) return;
+        var c = canvas.ScreenCenter;
+        ed.AddSubBoard(name.Trim(), c.X, c.Y);
+        canvas.Focus();
+    }
+
     async Task Rename(Board b)
     {
         var name = await AskName("Board umbenennen", b.Name, "Umbenennen");
@@ -540,26 +646,23 @@ sealed partial class MainWindow : AppWindow
 
     async Task ConfirmDelete(Board b)
     {
-        int sub = 0;
-        var stack = new Stack<Guid>(new[] { b.Id });
-        while (stack.Count > 0)
-            foreach (var c in ed.Data.Children(stack.Pop())) { sub++; stack.Push(c.Id); }
-        var cards = b.Cards.Count;
-        var what = sub > 0 ? $"Das Board, seine {cards} Karten und {sub} Unterboards werden gelöscht." : $"Das Board und seine {cards} Karten werden gelöscht.";
+        var sub = ed.Data.Subtree(b).Count - 1;
+        var cards = b.Cards.Count(c => !c.IsArrow);
+        var what = sub > 0 ? $"Das Board, seine {cards} Karten und {sub} Unterboards kommen in den Papierkorb." : $"Das Board und seine {cards} Karten kommen in den Papierkorb.";
         var d = new ContentDialog
         {
             Title = $"„{b.Name}“ löschen?",
-            Content = new TextBlock { Text = what + " Mit Strg+Z holst du alles zurück.", TextWrapping = TextWrapping.Wrap, MaxWidth = 400 },
-            PrimaryButtonText = "Löschen",
+            Content = new TextBlock { Text = what + " Dort kannst du alles 30 Tage lang zurückholen.", TextWrapping = TextWrapping.Wrap, MaxWidth = 400 },
+            PrimaryButtonText = "In den Papierkorb",
             CloseButtonText = "Abbrechen",
             DefaultButton = ContentDialogButton.Close,
         };
         if (await d.ShowAsync(this) == ContentDialogResult.Primary) ed.DeleteBoard(b);
     }
 
-    async Task<string?> AskName(string title, string initial, string primary)
+    async Task<string?> AskName(string title, string initial, string primary, string? watermark = null)
     {
-        var tb = new TextBox { Text = initial, Width = 340 };
+        var tb = new TextBox { Text = initial, Width = 340, Watermark = watermark };
         var d = new ContentDialog
         {
             Title = title, Content = tb, PrimaryButtonText = primary, CloseButtonText = "Abbrechen",
@@ -576,9 +679,62 @@ sealed partial class MainWindow : AppWindow
     {
         EndEdit();
         if (ed.Board is null) return;
+        canvas.Tool = Tool.Select;
         var c = canvas.ScreenCenter;
-        if (ed.AddCard(kind, c.X, c.Y) is Card card) BeginEdit(card, true);
+        if (ed.AddCard(kind, c.X, c.Y) is not Card card) return;
+        if (Kinds.HasText(kind) || kind == CardKind.Kanban) BeginEdit(card, true);
     }
+
+    /// Doppelklick auf Karten ohne Textfeld: Board öffnen, Link im Browser, Audio abspielen …
+    void Activate(Card c)
+    {
+        switch (c.Kind)
+        {
+            case CardKind.Board or CardKind.Shortcut:
+                if (ed.Data.Find(c.TargetBoardId) is Board b) OpenBoard(b);
+                else ShowNotice("Das Board dieser Verknüpfung gibt es nicht mehr.");
+                break;
+            case CardKind.Link: OpenUrl(c.LinkUrl); break;
+            case CardKind.Image:
+                if (store.Media.Exists(c.ImageFile)) OpenPath(store.Media.PathOf(c.ImageFile));
+                else ShowNotice("Die Bilddatei fehlt im Medienordner.");
+                break;
+            case CardKind.Audio: Play(c); break;
+            case CardKind.Sticker: ShowStickerPicker(); break;
+            case CardKind.Swatch: _ = EditSwatch(c); break;
+        }
+    }
+
+    void Play(Card c)
+    {
+        if (c.LinkUrl.Length > 0 && SpotifyLink.Uri(c.LinkUrl) is string uri)
+        {
+            // Spotify spielt in der Spotify-App; ohne App öffnet sich die Webseite.
+            if (!OpenUrl(uri, quiet: true)) OpenUrl(c.LinkUrl);
+            return;
+        }
+        if (!canvas.Audio.Toggle(c.Id, store.Media.PathOf(c.AudioFile)))
+        {
+            ShowNotice(store.Media.Exists(c.AudioFile) ? "Diese Audiodatei kann Windows nicht abspielen." : "Die Audiodatei fehlt im Medienordner.");
+            return;
+        }
+        audioTimer.Start();
+        canvas.InvalidateVisual();
+    }
+
+    bool OpenUrl(string url, bool quiet = false)
+    {
+        try { Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true }); return true; }
+        catch (Exception) { if (!quiet) ShowNotice("Die Adresse ließ sich nicht öffnen."); return false; }
+    }
+
+    void OpenPath(string path)
+    {
+        try { Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true }); }
+        catch (Exception) { ShowNotice("Die Datei ließ sich nicht öffnen."); }
+    }
+
+    // MARK: Bearbeiten
 
     void BeginEdit(Card card, bool isNew)
     {
@@ -591,15 +747,39 @@ sealed partial class MainWindow : AppWindow
         canvas.EditingId = card.Id;
 
         var (fill, _, ink) = BoardCanvas.ColorsOf(card, this.IsDark());
+        if (card.Kind == CardKind.Frame) fill = Colors.Transparent;
+        if (card.Kind == CardKind.Column) fill = this.IsDark() ? Color.FromRgb(42, 43, 46) : Color.FromRgb(234, 233, 228);
+        var singleLine = card.Kind is CardKind.Frame or CardKind.Column or CardKind.Link or CardKind.Image or CardKind.Swatch or CardKind.Audio;
+        var text = card.Kind switch
+        {
+            CardKind.Tasks => TaskList.Text(card.Items ?? new()),
+            CardKind.Link => card.LinkTitle,
+            CardKind.Kanban => card.Text.Length > 0 ? card.Text : KanbanBoard.Standard,
+            _ => card.Text,
+        };
         var tb = new TextBox
         {
-            Text = card.Text,
-            AcceptsReturn = true,
-            TextWrapping = TextWrapping.Wrap,
+            Text = text,
+            AcceptsReturn = !singleLine,
+            AcceptsTab = false,
+            TextWrapping = singleLine ? TextWrapping.NoWrap : TextWrapping.Wrap,
             BorderThickness = new Thickness(0),
             CornerRadius = new CornerRadius(card.Kind == CardKind.Note ? 6 : 8),
             MinHeight = 0, MinWidth = 0,
             VerticalContentAlignment = VerticalAlignment.Top,
+            FontFamily = CardFontFaces.Family(card.Font),
+            TextAlignment = card.Kind == CardKind.Shape ? TextAlignment.Center : TextAlignment.Left,
+            FontWeight = card.Kind is CardKind.Frame or CardKind.Column ? FontWeight.SemiBold : FontWeight.Normal,
+            Watermark = card.Kind switch
+            {
+                CardKind.Tasks => "Eine Aufgabe pro Zeile",
+                CardKind.Table => "Spalten mit Tab, | oder ; trennen",
+                CardKind.Timeline => "Eine Zeile pro Termin, z. B. „12.6. Abflug“",
+                CardKind.Kanban => "# Spalte, darunter eine Karte pro Zeile",
+                CardKind.Link => "Titel",
+                CardKind.Image or CardKind.Swatch or CardKind.Audio => "Beschriftung",
+                _ => null,
+            },
         };
         // Die Fluent-Vorlage färbt fokussierte Textfelder weiß; hier soll die Kartenfarbe bleiben.
         var fillBrush = new SolidColorBrush(fill);
@@ -612,22 +792,56 @@ sealed partial class MainWindow : AppWindow
 
         tb.TextChanged += (_, _) => PlaceEditor();
         tb.LostFocus += (_, _) => EndEdit();
-        tb.AddHandler(KeyDownEvent, (object? _, KeyEventArgs e) =>
-        {
-            if (e.Key == Key.Escape || (e.Key == Key.Enter && e.KeyModifiers.HasFlag(KeyModifiers.Control)))
-            {
-                EndEdit();
-                canvas.Focus();
-                e.Handled = true;
-            }
-        }, RoutingStrategies.Tunnel);
+        tb.AddHandler(KeyDownEvent, (object? _, KeyEventArgs e) => EditorKey(tb, e), RoutingStrategies.Tunnel);
 
         editor = tb;
         overlay.Children.Add(tb);
         PlaceEditor();
         emptyHint.IsVisible = false;
-        Dispatcher.UIThread.Post(() => { tb.Focus(); if (isNew) tb.SelectAll(); else tb.CaretIndex = tb.Text?.Length ?? 0; });
+        UpdateHint();
+        Dispatcher.UIThread.Post(() => { tb.Focus(); if (isNew || card.Kind == CardKind.Kanban && card.Text.Length == 0) tb.SelectAll(); else tb.CaretIndex = tb.Text?.Length ?? 0; });
         canvas.InvalidateVisual();
+    }
+
+    bool IsMindmapNode(Card c) =>
+        c.Kind is CardKind.Note or CardKind.Text or CardKind.Shape && ed.Board?.OnCanvas.Any(a => a.IsArrow && (a.FromCard == c.Id || a.ToCard == c.Id)) == true;
+
+    void EditorKey(TextBox tb, KeyEventArgs e)
+    {
+        var card = EditingCard;
+        if (e.Key == Key.Escape || (e.Key == Key.Enter && e.KeyModifiers.HasFlag(KeyModifiers.Control)))
+        {
+            EndEdit();
+            canvas.Focus();
+            e.Handled = true;
+            return;
+        }
+        if (card is null) return;
+        var mindmapable = card.Kind is CardKind.Note or CardKind.Text or CardKind.Shape;
+        // Mindmap: Tab legt eine Kind-Karte an, Enter (in einer Mindmap) eine Geschwister-Karte.
+        if (e.Key == Key.Tab && mindmapable && !e.KeyModifiers.HasFlag(KeyModifiers.Shift))
+        {
+            e.Handled = true;
+            var id = card.Id;
+            EndEdit();
+            if (ed.Board?.Card(id) is not null && ed.AddMindmapNode(id, sibling: false) is Card child) BeginEdit(child, true);
+            return;
+        }
+        if (e.Key == Key.Enter && e.KeyModifiers == KeyModifiers.None && IsMindmapNode(card) && ed.MindmapParent(card.Id) != null)
+        {
+            e.Handled = true;
+            var id = card.Id;
+            EndEdit();
+            if (ed.Board?.Card(id) is not null && ed.AddMindmapNode(id, sibling: true) is Card sib) BeginEdit(sib, true);
+            return;
+        }
+        if (e.Key == Key.Enter && e.KeyModifiers.HasFlag(KeyModifiers.Shift) && tb.AcceptsReturn)
+        {
+            var at = tb.CaretIndex;
+            tb.Text = (tb.Text ?? "").Insert(at, "\n");
+            tb.CaretIndex = at + 1;
+            e.Handled = true;
+        }
     }
 
     Card? EditingCard => editingId is Guid id ? ed.Board?.Cards.FirstOrDefault(c => c.Id == id) : null;
@@ -637,20 +851,28 @@ sealed partial class MainWindow : AppWindow
         if (editor is null || EditingCard is not Card c || ed.Board is null) return;
         var z = ed.Board.Zoom;
         var r = canvas.EditorRect(c);
-        var grow = Math.Max(c.H, NeededHeight(c, editor.Text ?? ""));
         Canvas.SetLeft(editor, r.X);
         Canvas.SetTop(editor, r.Y);
         editor.Width = r.Width;
-        editor.Height = grow * z;
-        editor.FontSize = 13 * z;
+        var size = c.Kind is CardKind.Frame or CardKind.Column ? 14 : c.Kind == CardKind.Shape ? 14 : 13;
+        editor.FontSize = size * z;
+        if (c.Kind is CardKind.Frame or CardKind.Column or CardKind.Link or CardKind.Image or CardKind.Swatch or CardKind.Audio)
+        {
+            editor.Height = r.Height;
+            editor.Padding = new Thickness(8 * z, 4 * z);
+            return;
+        }
+        var grow = c.Kind == CardKind.Shape ? c.H : Math.Max(c.H, NeededHeight(c, editor.Text ?? ""));
+        editor.Height = c.Kind == CardKind.Shape ? r.Height : grow * z;
         editor.Padding = new Thickness(12 * z, 9 * z, 12 * z, 9 * z);
     }
 
     static double NeededHeight(Card c, string text)
     {
         if (string.IsNullOrEmpty(text)) return 0;
+        var lineH = c.Kind == CardKind.Tasks ? TaskLayout.Row : 18;
         var ft = new FormattedText(text + (text.EndsWith('\n') ? " " : ""), System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
-            new Typeface(FontFamily.Default), 13, Brushes.Black) { MaxTextWidth = Math.Max(1, c.W - 24), LineHeight = 18 };
+            new Typeface(CardFontFaces.Family(c.Font)), 13, Brushes.Black) { MaxTextWidth = Math.Max(1, c.W - 24), LineHeight = lineH };
         return Math.Ceiling(ft.Height + 22);
     }
 
@@ -662,9 +884,10 @@ sealed partial class MainWindow : AppWindow
         var wasNew = editingNew;
         editor = null; editingId = null; canvas.EditingId = null;
         overlay.Children.Remove(tb);
-        if (card is null) return;
+        if (card is null) { UpdateHint(); return; }
         var text = (tb.Text ?? "").TrimEnd();
-        if (wasNew && string.IsNullOrWhiteSpace(text)) ed.Revert();
+        var removable = card.Kind is CardKind.Text or CardKind.Note or CardKind.Tasks or CardKind.Table or CardKind.Timeline;
+        if (wasNew && removable && string.IsNullOrWhiteSpace(text) && !IsMindmapNode(card)) ed.Revert();
         else ed.SetText(card, text, NeededHeight(card, text));
         RefreshSelection();
     }
@@ -672,191 +895,13 @@ sealed partial class MainWindow : AppWindow
     void Undo() { EndEdit(); ed.Undo(); }
     void Redo() { EndEdit(); ed.Redo(); }
 
-    void ShowCanvasMenu(Card? card, Point world)
+    void SetTool(Tool t)
     {
-        var m = new ContextMenu();
-        if (card != null)
-        {
-            var many = ed.Selection.Count > 1;
-            if (!many) m.Items.Add(Build.Item("Text bearbeiten", "F2", () => BeginEdit(card, false), icon: Icons.Text));
-            m.Items.Add(Build.Item("Duplizieren", "Strg+D", ed.Duplicate, icon: Icons.Copy));
-            var colors = new MenuItem { Header = "Farbe", Icon = new Glyph(Icons.Palette, 16) };
-            colors.Items.Add(Build.Item("Keine (Textkarte)", null, () => ed.SetColor("")));
-            foreach (var nc in Palette.NoteColors)
-            {
-                var item = Build.Item(nc.Title, null, () => ed.SetColor(nc.Name));
-                item.Icon = new Border { Width = 14, Height = 14, CornerRadius = new CornerRadius(7), Background = Tokens.Brush(nc.Fill), BorderBrush = Tokens.Brush(nc.Line), BorderThickness = new Thickness(1) };
-                colors.Items.Add(item);
-            }
-            m.Items.Add(colors);
-            var locked = ed.SelectedCards.All(c => c.Locked);
-            m.Items.Add(Build.Item(locked ? "Position lösen" : "Position fixieren", null, ed.ToggleLock, icon: Icons.Pin));
-            m.Items.Add(new Separator());
-            m.Items.Add(Build.Item(many ? $"{ed.Selection.Count} Karten löschen" : "Löschen", "Entf", ed.Delete, icon: Icons.Trash));
-        }
-        else
-        {
-            m.Items.Add(Build.Item("Textkarte hier", "Strg+N", () => { if (ed.AddCard(CardKind.Text, world.X, world.Y) is Card c) BeginEdit(c, true); }, icon: Icons.Text));
-            m.Items.Add(Build.Item("Notiz hier", "Strg+Umschalt+M", () => { if (ed.AddCard(CardKind.Note, world.X, world.Y) is Card c) BeginEdit(c, true); }, icon: Icons.Note));
-            m.Items.Add(new Separator());
-            m.Items.Add(Build.Item("Alles auswählen", "Strg+A", ed.SelectAll, ed.Board?.Cards.Count > 0));
-            m.Items.Add(Build.Item("Alles zeigen", "Strg+9", canvas.ShowAll, ed.Board?.Cards.Count > 0, Icons.Fit));
-        }
-        m.Open(canvas);
-    }
-
-    // MARK: Details
-
-    void UpdateDetails()
-    {
-        if (!details.IsVisible) { detailsBody.Children.Clear(); return; }
-        detailsBody.Children.Clear();
-        var head = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
-        var close = Build.IconButton(Icons.Plus, "Details schließen (Strg+I)", () => detailsButton.IsChecked = false);
-        close.Content = new TextBlock { Text = "✕", FontSize = 12 };
-        DockPanel.SetDock(close, Dock.Right);
-        head.Children.Add(close);
-        head.Children.Add(new TextBlock { Text = "Details", FontSize = 18, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center });
-        detailsBody.Children.Add(head);
-
-        var sel = ed.SelectedCards.ToList();
-        if (ed.Board is null) return;
-        if (sel.Count == 0)
-        {
-            detailsBody.Children.Add(new TextBlock { Text = ed.Board.Name, FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 12, 0, 2), TextWrapping = TextWrapping.Wrap });
-            detailsBody.Children.Add(new TextBlock { Text = $"{ed.Board.Cards.Count} Karten · angelegt am {ed.Board.Created.ToLocalTime():d}", Opacity = 0.65, FontSize = 12 });
-            detailsBody.Children.Add(new TextBlock { Text = "Klicke eine Karte an, um Farbe und Position einzustellen.", TextWrapping = TextWrapping.Wrap, Opacity = 0.65, Margin = new Thickness(0, 16, 0, 0) });
-            AddShortcuts();
-            return;
-        }
-
-        detailsBody.Children.Add(new TextBlock { Text = sel.Count == 1 ? (sel[0].Kind == CardKind.Note ? "Notiz" : "Textkarte") : $"{sel.Count} Karten", Opacity = 0.65, Margin = new Thickness(0, 4, 0, 0) });
-
-        detailsBody.Children.Add(Build.Caption("Farbe"));
-        var swatches = new WrapPanel { ItemSpacing = 8, LineSpacing = 8 };
-        var current = sel.Select(c => c.Kind == CardKind.Note ? c.Color : "").Distinct().ToList();
-        var dark = this.IsDark();
-        void Swatch(string name, string title, Color fill, Color line)
-        {
-            var on = current.Count == 1 && current[0] == name;
-            var b = new Button
-            {
-                Width = 32, Height = 32, Padding = new Thickness(0), CornerRadius = new CornerRadius(16),
-                Background = new SolidColorBrush(fill),
-                BorderBrush = on ? new SolidColorBrush(Tokens.AccentOf(this)) : new SolidColorBrush(line),
-                BorderThickness = new Thickness(on ? 2.5 : 1),
-            };
-            b.Resources["ButtonBackgroundPointerOver"] = new SolidColorBrush(fill);
-            b.Resources["ButtonBackgroundPressed"] = new SolidColorBrush(fill);
-            if (name == "") b.Content = new Border { Width = 18, Height = 2, Background = new SolidColorBrush(Tokens.Ink3(dark)), RenderTransform = new RotateTransform(-45) };
-            ToolTip.SetTip(b, title);
-            b.Click += (_, _) => ed.SetColor(name);
-            swatches.Children.Add(b);
-        }
-        Swatch("", "Keine Farbe (Textkarte)", Tokens.Card(dark), Tokens.Stroke(dark));
-        foreach (var nc in Palette.NoteColors)
-            Swatch(nc.Name, nc.Title, Tokens.Rgb(dark ? nc.DarkFill : nc.Fill), Tokens.Rgb(dark ? nc.DarkLine : nc.Line));
-        detailsBody.Children.Add(swatches);
-
-        detailsBody.Children.Add(Build.Caption("Position"));
-        var lockRow = new DockPanel();
-        var toggle = new ToggleSwitch { IsChecked = sel.All(c => c.Locked), OnContent = "", OffContent = "", MinWidth = 0 };
-        toggle.IsCheckedChanged += (_, _) => ed.ToggleLock();
-        DockPanel.SetDock(toggle, Dock.Right);
-        lockRow.Children.Add(toggle);
-        var lockText = new StackPanel();
-        lockText.Children.Add(new TextBlock { Text = "Position fixieren" });
-        lockText.Children.Add(new TextBlock { Text = "Fixierte Karten lassen sich nicht verschieben.", FontSize = 12, Opacity = 0.65, TextWrapping = TextWrapping.Wrap });
-        lockRow.Children.Add(lockText);
-        detailsBody.Children.Add(lockRow);
-
-        if (sel.Count == 1)
-            detailsBody.Children.Add(new TextBlock { Text = $"X {Math.Round(sel[0].X)} · Y {Math.Round(sel[0].Y)} · {Math.Round(sel[0].W)} × {Math.Round(sel[0].H)}", FontSize = 12, Opacity = 0.55, Margin = new Thickness(0, 8, 0, 0) });
-
-        detailsBody.Children.Add(Build.Caption("Aktionen"));
-        var acts = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        var dup = new Button { Content = Labeled(Icons.Copy, "Duplizieren") };
-        dup.Click += (_, _) => ed.Duplicate();
-        var del = new Button { Content = Labeled(Icons.Trash, "Löschen") };
-        del.Click += (_, _) => ed.Delete();
-        acts.Children.Add(dup);
-        acts.Children.Add(del);
-        detailsBody.Children.Add(acts);
-        AddShortcuts();
-    }
-
-    static Control Labeled(string icon, string text)
-    {
-        var s = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        s.Children.Add(new Glyph(icon, 16) { VerticalAlignment = VerticalAlignment.Center });
-        s.Children.Add(new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center });
-        return s;
-    }
-
-    static readonly (string Keys, string What)[] Shortcuts =
-    {
-        ("Doppelklick", "Textkarte anlegen / bearbeiten"),
-        ("Strg+N", "Neue Textkarte"),
-        ("Strg+Umschalt+M", "Neue Notiz"),
-        ("Strg+Umschalt+N", "Neues Board"),
-        ("Strg+D", "Duplizieren"),
-        ("Entf", "Löschen"),
-        ("Strg+Z / Strg+Y", "Rückgängig / Wiederholen"),
-        ("Strg+A", "Alles auswählen"),
-        ("Pfeiltasten", "Verschieben (mit Umschalt: 10er-Schritte)"),
-        ("Strg+Mausrad", "Zoomen"),
-        ("Leertaste + Ziehen", "Fläche verschieben"),
-        ("Strg+0 / Strg+9", "100 % / Alles zeigen"),
-        ("Strg+F", "Suchen"),
-        ("Strg+I", "Details"),
-    };
-
-    void AddShortcuts()
-    {
-        detailsBody.Children.Add(Build.Caption("Tastenkürzel"));
-        var g = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
-        for (int i = 0; i < Shortcuts.Length; i++)
-        {
-            g.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
-            var k = new TextBlock { Text = Shortcuts[i].Keys, FontSize = 12, FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 3, 12, 3), Opacity = 0.8 };
-            var w = new TextBlock { Text = Shortcuts[i].What, FontSize = 12, Opacity = 0.65, Margin = new Thickness(0, 3), TextWrapping = TextWrapping.Wrap };
-            Grid.SetRow(k, i); Grid.SetRow(w, i); Grid.SetColumn(w, 1);
-            g.Children.Add(k); g.Children.Add(w);
-        }
-        detailsBody.Children.Add(g);
-    }
-
-    async void ShowShortcuts()
-    {
-        var g = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), MinWidth = 420 };
-        for (int i = 0; i < Shortcuts.Length; i++)
-        {
-            g.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
-            var k = new TextBlock { Text = Shortcuts[i].Keys, FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 4, 20, 4) };
-            var w = new TextBlock { Text = Shortcuts[i].What, Margin = new Thickness(0, 4) };
-            Grid.SetRow(k, i); Grid.SetRow(w, i); Grid.SetColumn(w, 1);
-            g.Children.Add(k); g.Children.Add(w);
-        }
-        await new ContentDialog { Title = "Tastenkürzel", Content = g, CloseButtonText = "Schließen" }.ShowAsync(this);
-    }
-
-    async void ShowAbout()
-    {
-        var v = typeof(MainWindow).Assembly.GetName().Version;
-        await new ContentDialog
-        {
-            Title = "Pinnwerk für Windows",
-            Content = new TextBlock { Text = $"Version {v?.ToString(3)}\nDeine Boards liegen nur auf diesem PC:\n{store.Path}", TextWrapping = TextWrapping.Wrap, MaxWidth = 420 },
-            CloseButtonText = "OK",
-        }.ShowAsync(this);
-    }
-
-    void OpenDataFolder()
-    {
-        var dir = Path.GetDirectoryName(Path.GetFullPath(store.Path));
-        if (dir is null) return;
-        Directory.CreateDirectory(dir);
-        try { Process.Start(new ProcessStartInfo { FileName = dir, UseShellExecute = true }); } catch { }
+        EndEdit();
+        canvas.Tool = canvas.Tool == t && t != Tool.Select ? Tool.Select : t;
+        if (canvas.Tool != Tool.Select) ed.ClearSelection();
+        canvas.Focus();
+        RefreshSelection();
     }
 
     // MARK: Tastatur
@@ -867,13 +912,19 @@ sealed partial class MainWindow : AppWindow
         if (e.Handled) return;
         var ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control) || e.KeyModifiers.HasFlag(KeyModifiers.Meta);
         var shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+        var alt = e.KeyModifiers.HasFlag(KeyModifiers.Alt);
         var typing = FocusManager?.GetFocusedElement() is TextBox;
         e.Handled = true;
 
         if (ctrl && e.Key == Key.F) { search.Focus(); search.SelectAll(); return; }
+        if (ctrl && alt && e.Key == Key.N) { OpenQuickNote(); return; }
         if (ctrl && shift && e.Key == Key.N) { NewBoard(null); return; }
         if (ctrl && !shift && e.Key == Key.N) { NewCard(CardKind.Text); return; }
         if (ctrl && shift && e.Key == Key.M) { NewCard(CardKind.Note); return; }
+        if (ctrl && shift && e.Key == Key.L) { NewCard(CardKind.Tasks); return; }
+        if (ctrl && shift && e.Key == Key.K) { _ = AskLink(); return; }
+        if (ctrl && shift && e.Key == Key.B) { NewSubBoardCard(); return; }
+        if (ctrl && shift && e.Key == Key.U) { inboxButton.IsChecked = inboxButton.IsChecked != true; return; }
         if (ctrl && e.Key == Key.I) { detailsButton.IsChecked = detailsButton.IsChecked != true; return; }
         if (ctrl && (e.Key == Key.D0 || e.Key == Key.NumPad0)) { canvas.ZoomReset(); return; }
         if (ctrl && (e.Key == Key.D9 || e.Key == Key.NumPad9)) { canvas.ShowAll(); return; }
@@ -887,17 +938,53 @@ sealed partial class MainWindow : AppWindow
             if ((ctrl && e.Key == Key.Y) || (ctrl && shift && e.Key == Key.Z)) { Redo(); return; }
             if (ctrl && e.Key == Key.D) { ed.Duplicate(); return; }
             if (ctrl && e.Key == Key.A) { ed.SelectAll(); return; }
+            if (ctrl && e.Key == Key.C) { _ = CopySelection(cut: false); return; }
+            if (ctrl && e.Key == Key.X) { _ = CopySelection(cut: true); return; }
+            if (ctrl && e.Key == Key.V) { _ = PasteFromClipboard(plain: shift); return; }
+            if (ctrl && e.Key == Key.G) { ed.AddFrame(); return; }
+            if (ctrl && e.Key == Key.L) { ed.ToggleLock(); return; }
+            if (ctrl && alt && e.Key is Key.Up or Key.Down)
+            {
+                ed.Reorder((e.Key == Key.Up ? 1 : -1) * (shift ? 2 : 1));
+                return;
+            }
+            if (ctrl && e.Key == Key.E && ed.Selection.Count > 0) { ed.MoveToInbox(); return; }
+            if (ctrl && e.Key == Key.K && ed.Selection.Count >= 2) { if (ed.ConnectSelection() == 0) ShowNotice("Diese Karten sind schon verbunden."); return; }
+            if (!ctrl && !alt)
+            {
+                switch (e.Key)
+                {
+                    case Key.V: SetTool(Tool.Select); return;
+                    case Key.A: SetTool(Tool.Arrow); return;
+                    case Key.P: SetTool(Tool.Pen); return;
+                    case Key.E: SetTool(Tool.Eraser); return;
+                    case Key.D1 or Key.D2 or Key.D3 when canvas.Tool is Tool.Pen or Tool.Eraser:
+                        ChoosePen(Pens.All[e.Key - Key.D1].Name); return;
+                    case Key.D4 when canvas.Tool is Tool.Pen or Tool.Eraser:
+                        SetTool(Tool.Eraser); return;
+                }
+            }
             switch (e.Key)
             {
-                case Key.Delete or Key.Back: ed.Delete(); return;
-                case Key.Escape: ed.ClearSelection(); return;
+                case Key.Delete or Key.Back: DeleteSelection(); return;
+                case Key.Escape:
+                    if (canvas.Tool != Tool.Select) { SetTool(Tool.Select); return; }
+                    ed.ClearSelection(); return;
+                case Key.Tab when ed.Selection.Count == 1 && ed.SelectedCards.First() is Card mm && mm.Kind is CardKind.Note or CardKind.Text or CardKind.Shape:
+                    if (ed.AddMindmapNode(mm.Id, sibling: shift) is Card node) BeginEdit(node, true);
+                    return;
                 case Key.F2 or Key.Enter when ed.Selection.Count == 1:
-                    BeginEdit(ed.SelectedCards.First(), false); return;
+                    var sel = ed.SelectedCards.First();
+                    if (Kinds.HasText(sel.Kind) || sel.Kind is CardKind.Kanban or CardKind.Link or CardKind.Image or CardKind.Swatch or CardKind.Audio || !Kinds.Known(sel.KindName))
+                        BeginEdit(sel, false);
+                    else Activate(sel);
+                    return;
                 case Key.Left or Key.Right or Key.Up or Key.Down when ed.Selection.Count > 0:
                     var step = shift ? 10 : 1;
                     var (dx, dy) = e.Key switch { Key.Left => (-step, 0), Key.Right => (step, 0), Key.Up => (0, -step), _ => (0, step) };
                     ed.Checkpoint("Verschieben");
-                    ed.MoveSelection(dx, dy);
+                    ed.DetachFromColumns();
+                    ed.MoveSelection(dx, dy, ed.Followers());
                     ed.Commit("Verschieben");
                     return;
                 case Key.Space:
@@ -911,6 +998,15 @@ sealed partial class MainWindow : AppWindow
     {
         base.OnKeyUp(e);
         if (e.Key == Key.Space) canvas.SpaceHeld = false;
+    }
+
+    void DeleteSelection()
+    {
+        if (ed.Selection.Count == 0) return;
+        var locked = ed.SelectedCards.Count(c => c.Locked);
+        var n = ed.Delete();
+        if (n > 0) ShowNotice(n == 1 ? "1 Karte liegt im Papierkorb. Strg+Z holt sie zurück." : $"{n} Karten liegen im Papierkorb. Strg+Z holt sie zurück.");
+        else if (locked > 0) ShowNotice("Fixierte Karten werden nicht gelöscht. Löse zuerst die Position.");
     }
 
     // MARK: Speichern
@@ -941,5 +1037,23 @@ sealed partial class MainWindow : AppWindow
             saveTimer.Interval = TimeSpan.FromSeconds(5);
             saveTimer.Start();
         }
+    }
+
+    void OpenDataFolder()
+    {
+        var dir = store.Folder;
+        Directory.CreateDirectory(dir);
+        OpenPath(dir);
+    }
+
+    async void ShowAbout()
+    {
+        var v = typeof(MainWindow).Assembly.GetName().Version;
+        await new ContentDialog
+        {
+            Title = "Pinnwerk für Windows",
+            Content = new TextBlock { Text = $"Version {v?.ToString(3)}\nDeine Boards liegen nur auf diesem PC:\n{store.Path}\n\nIns Netz geht Pinnwerk nur, um Titel und Vorschaubild eines Links zu laden, den du selbst hinzufügst.", TextWrapping = TextWrapping.Wrap, MaxWidth = 440 },
+            CloseButtonText = "OK",
+        }.ShowAsync(this);
     }
 }

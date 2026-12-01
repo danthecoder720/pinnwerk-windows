@@ -36,7 +36,63 @@ static class Icons
     public const string Copy = "M8,3 H20 V16 H17 V14 H18 V5 H10 V6 H8 Z M4,8 H16 V21 H4 Z M6,10 V19 H14 V10 Z";
     public const string Trash = "M9,3 H15 V5 H20 V7 H4 V5 H9 Z M5.5,8.5 H18.5 L17.5,21 H6.5 Z M7.6,10.5 L8.3,19 H15.7 L16.4,10.5 Z";
     public const string Chevron = "M9,5.5 L15.5,12 L9,18.5 L7.6,17.1 L12.7,12 L7.6,6.9 Z";
+    public const string Eraser = "M14.6,3.6 L20.4,9.4 L11.8,18 H20 V20 H8.2 L3.6,15.4 Z M6.4,15.4 L9,18 H9.6 L12.2,15.4 L8.6,11.8 Z";
+    public const string Sticker = "M12,3 A9,9 0 1 0 12,21 A9,9 0 1 0 12,3 Z M12,5 A7,7 0 1 1 12,19 A7,7 0 1 1 12,5 Z M9,8.5 A1.25,1.25 0 1 0 9,11 A1.25,1.25 0 1 0 9,8.5 Z M15,8.5 A1.25,1.25 0 1 0 15,11 A1.25,1.25 0 1 0 15,8.5 Z M7.8,13.5 H16.2 A4.2,4.2 0 0 1 7.8,13.5 Z";
+    public const string Shape = "M8,3 A5,5 0 1 1 8,13 A5,5 0 1 1 8,3 Z M8,5 A3,3 0 1 0 8,11 A3,3 0 1 0 8,5 Z M11,13 H21 V21 H11 Z M13,15 V19 H19 V15 Z";
+    public const string Frame = "M3,3 H21 V21 H3 Z M5,9 V19 H19 V9 Z M6,5 V7 H12 V5 Z";
+    public const string Table = "M3,4 H21 V20 H3 Z M5,6 V9 H11 V6 Z M13,6 V9 H19 V6 Z M5,11 V14 H11 V11 Z M13,11 V14 H19 V11 Z M5,16 V18 H11 V16 Z M13,16 V18 H19 V16 Z";
+    public const string Timeline = "M2,11 H22 V13 H2 Z M6,8 A1,1 0 0 1 7,9 V15 A1,1 0 0 1 5,15 V9 A1,1 0 0 1 6,8 Z M12,6 A1,1 0 0 1 13,7 V17 A1,1 0 0 1 11,17 V7 A1,1 0 0 1 12,6 Z M18,8 A1,1 0 0 1 19,9 V15 A1,1 0 0 1 17,15 V9 A1,1 0 0 1 18,8 Z";
+    public const string Kanban = "M3,4 H9 V20 H3 Z M4.5,6 V9 H7.5 V6 Z M4.5,10.5 V13.5 H7.5 V10.5 Z M10,4 H16 V14 H10 Z M11.5,6 V9 H14.5 V6 Z M17,4 H21 V11 H17 Z";
+    public const string Mindmap = "M3,9 H9 V15 H3 Z M15,3 H21 V8 H15 Z M15,16 H21 V21 H15 Z M9,11.2 H11.5 V5 H15 V6.6 H13.1 V11.2 H13.1 V12.8 H13.1 V17.4 H15 V19 H11.5 V12.8 H9 Z";
+    public const string Template = "M4,3 H14 L20,9 V21 H4 Z M6,5 V19 H18 V10 H13 V5 Z M8,12 H16 V13.5 H8 Z M8,15.5 H14 V17 H8 Z";
+    public const string Play = "M8,5 L19,12 L8,19 Z";
+    public const string Pause = "M7,5 H10.5 V19 H7 Z M13.5,5 H17 V19 H13.5 Z";
+    public const string Check = "M9.5,15.6 L5.4,11.5 L4,12.9 L9.5,18.4 L20,7.9 L18.6,6.5 Z";
+    public const string Warning = "M12,3 L22,20 H2 Z M11,9 V14.5 H13 V9 Z M11,16 V18 H13 V16 Z";
+    public const string Arrange = "M3,3 H10 V10 H3 Z M14,3 H21 V10 H14 Z M3,14 H10 V21 H3 Z M14,14 H21 V21 H14 Z";
+    public const string Shortcut = "M5,5 H11 V7 H7 V17 H17 V13 H19 V19 H5 Z M13,4 H20 V11 H18 V7.4 L11.7,13.7 L10.3,12.3 L16.6,6 H13 Z";
+    public const string Backup = "M12,3 A9,9 0 1 1 3.3,14.3 L5.2,13.7 A7,7 0 1 0 6.3,7.7 L8.5,9.9 H3 V4.4 L4.9,6.3 A9,9 0 0 1 12,3 Z M11,7 H13 V11.6 L16.2,13.5 L15.2,15.2 L11,12.7 Z";
+    public const string Bolt = "M13.5,2 L5,13.5 H11 L10,22 L19,10 H13 Z";
+    public const string Send = "M3,11 L21,3 L13,21 L11,13 Z M11.6,12.4 L12.9,16.9 L17.4,6.6 L7.1,11.1 Z";
     public const string Back = "M11,5 L4,12 L11,19 L12.4,17.6 L7.8,13 H20 V11 H7.8 L12.4,6.4 Z";
+}
+
+/// Die 16 Board-Symbole, eigene Zeichnungen auf dem 24er-Raster.
+static class SymbolIcons
+{
+    public static readonly Dictionary<string, string> Paths = new()
+    {
+        ["star"] = "M12,2.5 L14.9,8.6 L21.5,9.3 L16.6,13.8 L18,20.4 L12,17 L6,20.4 L7.4,13.8 L2.5,9.3 L9.1,8.6 Z",
+        ["heart"] = "M12,20.5 L4.3,12.8 A4.6,4.6 0 0 1 12,6.2 A4.6,4.6 0 0 1 19.7,12.8 Z",
+        ["house"] = "M12,3 L21,11 H18.5 V20 H14 V14.5 H10 V20 H5.5 V11 H3 Z",
+        ["book"] = "M3.5,4.5 C6.5,3.8 9.5,4.2 11,5.5 V20 C9.5,18.8 6.5,18.5 3.5,19.2 Z M20.5,4.5 C17.5,3.8 14.5,4.2 13,5.5 V20 C14.5,18.8 17.5,18.5 20.5,19.2 Z",
+        ["plane"] = "M21,15.5 V13.5 L13.5,9 V4.5 A1.5,1.5 0 0 0 10.5,4.5 V9 L3,13.5 V15.5 L10.5,13.2 V18 L8.5,19.5 V21 L12,20 L15.5,21 V19.5 L13.5,18 V13.2 Z",
+        ["leaf"] = "M20,4 C9,4 4,9 4,16 C4,17.5 4.4,19 5,20 L6.5,18.5 C9,13 13,10 17,8.5 C13,11 10,14 8.3,18.4 C9.4,18.8 10.6,19 12,19 C18,19 20,13 20,4 Z",
+        ["camera"] = "M8.5,5 L7,7 H4 A1,1 0 0 0 3,8 V18 A1,1 0 0 0 4,19 H20 A1,1 0 0 0 21,18 V8 A1,1 0 0 0 20,7 H17 L15.5,5 Z M12,9 A4,4 0 1 1 12,17 A4,4 0 1 1 12,9 Z M12,11 A2,2 0 1 0 12,15 A2,2 0 1 0 12,11 Z",
+        ["music"] = Icons.Audio,
+        ["bulb"] = "M12,2.5 A6.5,6.5 0 0 0 8,14.2 V17 H16 V14.2 A6.5,6.5 0 0 0 12,2.5 Z M9,18.5 H15 V20 A1.5,1.5 0 0 1 13.5,21.5 H10.5 A1.5,1.5 0 0 1 9,20 Z",
+        ["flag"] = "M5,3 H7 V4 H19 L16.5,8.5 L19,13 H7 V21 H5 Z",
+        ["briefcase"] = "M9,4 H15 A1,1 0 0 1 16,5 V7 H20 A1,1 0 0 1 21,8 V19 A1,1 0 0 1 20,20 H4 A1,1 0 0 1 3,19 V8 A1,1 0 0 1 4,7 H8 V5 A1,1 0 0 1 9,4 Z M10,5.5 V7 H14 V5.5 Z",
+        ["gift"] = "M3,8 H11 V12 H3 Z M13,8 H21 V12 H13 Z M4.5,13 H11 V21 H4.5 Z M13,13 H19.5 V21 H13 Z M12,7.5 C10,4 6.5,4 7,6.5 C7.3,7.5 9.5,7.5 12,7.5 Z M12,7.5 C14.5,7.5 16.7,7.5 17,6.5 C17.5,4 14,4 12,7.5 Z",
+        ["cup"] = "M4,6 H17 V13 A5,5 0 0 1 12,18 H9 A5,5 0 0 1 4,13 Z M17,8 H18.5 A2.5,2.5 0 0 1 18.5,13 H17 V11.5 H18.5 A1,1 0 0 0 18.5,9.5 H17 Z M3,19.5 H18 V21 H3 Z",
+        ["sun"] = "M12,7 A5,5 0 1 1 12,17 A5,5 0 1 1 12,7 Z M11,1.5 H13 V5 H11 Z M11,19 H13 V22.5 H11 Z M1.5,11 H5 V13 H1.5 Z M19,11 H22.5 V13 H19 Z M4.2,5.6 L5.6,4.2 L8,6.6 L6.6,8 Z M16,17.4 L17.4,16 L19.8,18.4 L18.4,19.8 Z M16,6.6 L18.4,4.2 L19.8,5.6 L17.4,8 Z M4.2,18.4 L6.6,16 L8,17.4 L5.6,19.8 Z",
+        ["moon"] = "M15,3 A9,9 0 1 0 21,15.5 A7,7 0 0 1 15,3 Z",
+        ["bolt"] = Icons.Bolt,
+    };
+
+    public static string Of(string symbol) => Paths.TryGetValue(symbol, out var p) ? p : Icons.BoardTile;
+}
+
+/// Schriftarten pro Karte (mit Ersatz, falls eine Schrift fehlt).
+static class CardFontFaces
+{
+    public static FontFamily Family(string font) => font switch
+    {
+        "hand" => new FontFamily("Segoe Print, Ink Free, Bradley Hand, Comic Sans MS"),
+        "serif" => new FontFamily("Georgia, Cambria, Times New Roman, serif"),
+        "mono" => new FontFamily("Cascadia Mono, Consolas, Menlo, monospace"),
+        _ => FontFamily.Default,
+    };
 }
 
 /// Zeichnet ein Symbol in der Textfarbe seiner Umgebung (wird bei deaktivierten Knöpfen grau).

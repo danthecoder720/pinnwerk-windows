@@ -1,159 +1,123 @@
 using System.Globalization;
 using Avalonia;
-using Avalonia.Input;
+using Avalonia.Platform.Storage;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Media;
 using Pinnwerk.Core;
 
 namespace Pinnwerk.App;
 
-/// Die zoombare Fläche. Zeichnet Punktraster und Karten selbst (schnell, auch bei vielen Karten)
-/// und setzt Maus und Touchpad in Bearbeitungsschritte des <see cref="BoardEditor"/> um.
-sealed class BoardCanvas : Control
+public enum Tool { Select, Arrow, Pen, Eraser }
+
+/// Die zoombare Fläche. Zeichnet Hintergrund und Karten selbst (schnell, auch bei vielen Karten)
+/// und setzt Maus, Touchpad und Stift in Bearbeitungsschritte des <see cref="BoardEditor"/> um.
+sealed partial class BoardCanvas : Control
 {
     readonly BoardEditor ed;
+    readonly ImageCache images;
+    public AudioPlayer Audio { get; } = new();
+
     /// Ausschnitt geändert (Scrollen, Zoom): speichern ohne Rückgängig-Schritt.
     public event Action? ViewChanged;
-    /// Text einer Karte bearbeiten (Doppelklick, F2, neue Textkarte).
+    /// Text einer Karte bearbeiten (Doppelklick, F2, neue Karte).
     public event Action<Card, bool>? EditRequested;
+    /// Doppelklick auf Board-Karte, Link, Bild, Audio, Sticker, Farbkarte.
+    public event Action<Card>? ActivateRequested;
+    /// Abspielen-Knopf einer Audiokarte.
+    public event Action<Card>? PlayRequested;
     /// Rechtsklick: Karte (oder null für die leere Fläche) und Weltpunkt.
     public event Action<Card?, Point>? MenuRequested;
     /// Vor jedem Klick: eine laufende Textbearbeitung abschließen.
     public event Action? Pressed;
+    /// Werkzeug wurde beendet (Esc, Klick ins Leere) oder ein Hinweis soll erscheinen.
+    public event Action? ToolChanged;
+    public event Action<string>? Notice;
+    /// Dateien oder Text wurden auf die Fläche gezogen, oder eine Karte aus „Unsortiert“.
+    public event Action<IReadOnlyList<string>, Point>? FilesDropped;
+    public event Action<string, Point>? TextDropped;
+    public event Action<Guid, Point>? InboxDropped;
 
     public Guid? EditingId { get; set; }
     public bool SpaceHeld { get; set; }
+    /// Linkkarten, deren Vorschau gerade lädt.
+    public HashSet<Guid> LoadingPreviews { get; } = new();
 
-    enum Mode { None, PendingMove, Move, Resize, Band, Pan }
+    Tool tool;
+    public Tool Tool { get => tool; set { tool = value; mode = Mode.None; InvalidateVisual(); ToolChanged?.Invoke(); } }
+    public string PenName { get; set; } = "fineliner";
+    public string PenColor { get; set; } = "";
+
+    enum Mode { None, PendingMove, Move, Resize, Band, Pan, ArrowDrag, Draw, Erase, PendingKanban, KanbanDrag }
     Mode mode;
-    Point pressAt, lastWorld;
-    Card? pressCard, resizeCard;
+    Point pressAt, lastWorld, pointerWorld;
+    Card? pressCard, resizeCard, arrowFrom, arrowTarget, kanbanCard, dropColumn;
+    (int Lane, int Index) kanbanFrom;
+    int dropIndex;
     double resizeW0, resizeH0;
-    bool resizeStarted, additive;
-    HashSet<Guid> bandBase = new();
+    bool resizeStarted, additive, altDrag, noSnap, erased;
+    HashSet<Guid> bandBase = new(), followers = new();
     Rect band;
+    R moveStart;
+    double movedX, movedY, appliedX, appliedY;
+    Snap.Result? guides;
+    readonly List<(double X, double Y)> drawing = new();
 
     static readonly Typeface Face = new(FontFamily.Default);
-    static readonly Typeface FaceBold = new(FontFamily.Default, FontStyle.Normal, FontWeight.SemiBold);
+    public const string InboxFormat = "pinnwerk-inbox-card";
 
-    public BoardCanvas(BoardEditor editor)
+    public BoardCanvas(BoardEditor editor, MediaStore media)
     {
         ed = editor;
+        images = new ImageCache(media);
         Focusable = true;
         ClipToBounds = true;
         ActualThemeVariantChanged += (_, _) => InvalidateVisual();
+        DragDrop.SetAllowDrop(this, true);
+        AddHandler(DragDrop.DragOverEvent, OnDragOver);
+        AddHandler(DragDrop.DropEvent, OnDrop);
     }
 
     Board? B => ed.Board;
     Point World(Point screen) { var (x, y) = Viewport.ToWorld(B!, screen.X, screen.Y); return new Point(x, y); }
     Rect ScreenRect(Card c) => new((c.X - B!.ViewX) * B.Zoom, (c.Y - B.ViewY) * B.Zoom, c.W * B.Zoom, c.H * B.Zoom);
+    Point ScreenPoint(double x, double y) => new((x - B!.ViewX) * B.Zoom, (y - B.ViewY) * B.Zoom);
     public Point ScreenCenter => World(new Point(Bounds.Width / 2, Bounds.Height / 2));
-
-    // MARK: Zeichnen
-
-    public override void Render(DrawingContext ctx)
-    {
-        var dark = this.IsDark();
-        ctx.FillRectangle(new SolidColorBrush(Tokens.Canvas(dark)), new Rect(Bounds.Size));
-        var b = B;
-        if (b is null) return;
-
-        DrawDots(ctx, b, dark);
-
-        var view = new Rect(b.ViewX, b.ViewY, Bounds.Width / b.Zoom, Bounds.Height / b.Zoom);
-        using (ctx.PushTransform(Matrix.CreateTranslation(-b.ViewX, -b.ViewY) * Matrix.CreateScale(b.Zoom, b.Zoom)))
-        {
-            foreach (var c in b.Cards.OrderBy(c => c.Z))
-                if (c.Intersects(view.X - 20, view.Y - 20, view.Width + 40, view.Height + 40))
-                    DrawCard(ctx, c, dark);
-        }
-
-        // Auswahl in Bildschirmpunkten, damit die Linie bei jedem Zoom gleich dick bleibt.
-        var accent = Tokens.AccentOf(this);
-        var pen = new Pen(new SolidColorBrush(accent), 2);
-        var selected = ed.SelectedCards.ToList();
-        foreach (var c in selected)
-            ctx.DrawRectangle(null, pen, new RoundedRect(ScreenRect(c).Inflate(3), 9 * Math.Min(b.Zoom, 1) + 2));
-        if (selected.Count == 1 && !selected[0].Locked && EditingId != selected[0].Id)
-        {
-            var r = ScreenRect(selected[0]);
-            var handle = new Rect(r.Right - 3, r.Bottom - 3, 10, 10);
-            ctx.DrawRectangle(new SolidColorBrush(Tokens.Card(dark)), pen, new RoundedRect(handle, 2));
-        }
-
-        if (mode == Mode.Band && band.Width + band.Height > 0)
-            ctx.DrawRectangle(new SolidColorBrush(accent, 0.10), new Pen(new SolidColorBrush(accent, 0.8), 1), band);
-    }
-
-    void DrawDots(DrawingContext ctx, Board b, bool dark)
-    {
-        double step = 24;
-        while (step * b.Zoom < 14) step *= 2;
-        var s = step * b.Zoom;
-        var r = Math.Clamp(1.6 * b.Zoom, 1.1, 2.2);
-        var brush = new SolidColorBrush(Tokens.Dot(dark));
-        var x0 = (Math.Ceiling(b.ViewX / step) * step - b.ViewX) * b.Zoom;
-        var y0 = (Math.Ceiling(b.ViewY / step) * step - b.ViewY) * b.Zoom;
-        for (var x = x0; x < Bounds.Width; x += s)
-            for (var y = y0; y < Bounds.Height; y += s)
-                ctx.DrawRectangle(brush, null, new RoundedRect(new Rect(x - r / 2, y - r / 2, r, r), r / 2));
-    }
-
-    static readonly BoxShadows ShadowLight = new(new BoxShadow { OffsetY = 1, Blur = 2, Color = Color.FromArgb(16, 0, 0, 0) },
-        new[] { new BoxShadow { OffsetY = 2, Blur = 6, Color = Color.FromArgb(13, 0, 0, 0) } });
-    static readonly BoxShadows ShadowDark = new(new BoxShadow { OffsetY = 1, Blur = 2, Color = Color.FromArgb(77, 0, 0, 0) },
-        new[] { new BoxShadow { OffsetY = 2, Blur = 6, Color = Color.FromArgb(64, 0, 0, 0) } });
-    static readonly Geometry PinGeometry = Geometry.Parse(Icons.Pin);
-
-    public static (Color Fill, Color Line, Color Ink) ColorsOf(Card c, bool dark)
-    {
-        var nc = c.Kind == CardKind.Note ? Palette.Note(c.Color) ?? Palette.NoteColors[0] : null;
-        if (nc is null) return (Tokens.Card(dark), Tokens.CardLine(dark), Tokens.Ink(dark));
-        return dark
-            ? (Tokens.Rgb(nc.DarkFill), Tokens.Rgb(nc.DarkLine), Tokens.Rgb(nc.DarkInk))
-            : (Tokens.Rgb(nc.Fill), Tokens.Rgb(nc.Line), Tokens.Rgb(nc.Ink));
-    }
-
-    void DrawCard(DrawingContext ctx, Card c, bool dark)
-    {
-        var (fill, line, ink) = ColorsOf(c, dark);
-        var rect = new Rect(c.X, c.Y, c.W, c.H);
-        var radius = c.Kind == CardKind.Note ? 6 : 8;
-        ctx.DrawRectangle(new SolidColorBrush(fill), new Pen(new SolidColorBrush(line), 1), new RoundedRect(rect, radius),
-            dark ? ShadowDark : ShadowLight);
-
-        if (c.Locked)
-        {
-            using (ctx.PushTransform(Matrix.CreateScale(0.55, 0.55) * Matrix.CreateTranslation(c.X + c.W - 17, c.Y + 5)))
-                ctx.DrawGeometry(new SolidColorBrush(ink, 0.55), null, PinGeometry);
-        }
-
-        if (EditingId == c.Id) return;
-        var empty = string.IsNullOrWhiteSpace(c.Text);
-        var text = empty ? "Doppelklicken zum Schreiben" : c.Text;
-        var ft = new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, Face, 13,
-            new SolidColorBrush(ink, empty ? 0.4 : 1))
-        {
-            MaxTextWidth = Math.Max(1, c.W - 24 - (c.Locked ? 10 : 0)),
-            MaxTextHeight = Math.Max(1, c.H - 20),
-            Trimming = TextTrimming.CharacterEllipsis,
-            LineHeight = 18,
-        };
-        // Erste Zeile fett, wenn die Karte mehrere Zeilen hat (Überschrift).
-        var nl = text.IndexOf('\n');
-        if (!empty && nl > 0) ft.SetFontWeight(FontWeight.SemiBold, 0, nl);
-        ctx.DrawText(ft, new Point(c.X + 12, c.Y + 10));
-    }
+    public Point WorldAt(Point screen) => World(screen);
 
     // MARK: Maus
 
     Card? ResizeHit(Point p)
     {
-        if (ed.Selection.Count != 1) return null;
+        if (ed.Selection.Count != 1 || tool != Tool.Select) return null;
         var c = ed.SelectedCards.FirstOrDefault();
-        if (c is null || c.Locked) return null;
+        if (c is null || c.Locked || c.IsArrow || c.Kind == CardKind.Stroke || c.ColumnId != null) return null;
         var r = ScreenRect(c);
         return Math.Abs(p.X - r.Right - 2) <= 8 && Math.Abs(p.Y - r.Bottom - 2) <= 8 ? c : null;
+    }
+
+    /// Kreis einer Aufgabe, Abspiel-Knopf: reagieren auf einen Klick, ohne die Auswahl zu ändern.
+    bool InlineAction(Card c, Point w)
+    {
+        if (c.Kind == CardKind.Tasks && c.Items is { Count: > 0 } && TaskLayout.RowAt(c, w.X, w.Y) is int row
+            && w.X <= c.X + TaskLayout.Inset + TaskLayout.Check + 6)
+        {
+            ed.ToggleTask(c, row);
+            return true;
+        }
+        if (c.Kind == CardKind.Audio && PlayButton(c).Inflate(4).Contains(w.X, w.Y))
+        {
+            PlayRequested?.Invoke(c);
+            return true;
+        }
+        if (c.Kind == CardKind.Audio && Audio.Card == c.Id && ProgressBar(c).Inflate(6).Contains(w.X, w.Y))
+        {
+            var bar = ProgressBar(c);
+            Audio.Seek((w.X - bar.X) / bar.W);
+            InvalidateVisual();
+            return true;
+        }
+        return false;
     }
 
     protected override void OnPointerPressed(PointerPressedEventArgs e)
@@ -175,7 +139,7 @@ sealed class BoardCanvas : Control
         }
         if (props.IsRightButtonPressed)
         {
-            var hit = ed.HitTest(w.X, w.Y);
+            var hit = ed.HitTest(w.X, w.Y, B.Zoom);
             if (hit is null) ed.ClearSelection();
             else if (!ed.Selection.Contains(hit.Id)) ed.Select(new[] { hit.Id });
             InvalidateVisual();
@@ -183,9 +147,29 @@ sealed class BoardCanvas : Control
             return;
         }
         if (!props.IsLeftButtonPressed) return;
-
         var mods = e.KeyModifiers;
         additive = mods.HasFlag(KeyModifiers.Control) || mods.HasFlag(KeyModifiers.Shift) || mods.HasFlag(KeyModifiers.Meta);
+        altDrag = mods.HasFlag(KeyModifiers.Alt);
+        noSnap = mods.HasFlag(KeyModifiers.Control) || mods.HasFlag(KeyModifiers.Meta);
+
+        // Werkzeuge
+        switch (tool)
+        {
+            case Tool.Pen:
+                mode = Mode.Draw; drawing.Clear(); drawing.Add((w.X, w.Y)); e.Pointer.Capture(this);
+                return;
+            case Tool.Eraser:
+                mode = Mode.Erase; erased = ed.Erase(w.X, w.Y, 6 / B.Zoom, checkpoint: true); e.Pointer.Capture(this);
+                return;
+            case Tool.Arrow:
+            {
+                var from = ed.HitTest(w.X, w.Y, B.Zoom);
+                if (from is null || from.IsArrow || from.Kind == CardKind.Stroke) { Tool = Tool.Select; return; }
+                mode = Mode.ArrowDrag; arrowFrom = from; arrowTarget = null; pointerWorld = w; e.Pointer.Capture(this);
+                InvalidateVisual();
+                return;
+            }
+        }
 
         if (ResizeHit(p) is Card rc)
         {
@@ -194,21 +178,33 @@ sealed class BoardCanvas : Control
             return;
         }
 
-        var card = ed.HitTest(w.X, w.Y);
+        var card = ed.HitTest(w.X, w.Y, B.Zoom);
         if (e.ClickCount >= 2)
         {
             mode = Mode.None;
-            if (card is not null) EditRequested?.Invoke(card, false);
-            else if (ed.AddCard(CardKind.Text, w.X, w.Y) is Card created) EditRequested?.Invoke(created, true);
+            if (card is null)
+            {
+                if (ed.AddCard(CardKind.Text, w.X, w.Y) is Card created) EditRequested?.Invoke(created, true);
+            }
+            else if (card.Kind is CardKind.Board or CardKind.Shortcut or CardKind.Link or CardKind.Image or CardKind.Sticker or CardKind.Swatch or CardKind.Audio)
+                ActivateRequested?.Invoke(card);
+            else if (card.Kind == CardKind.Kanban || Kinds.HasText(card.Kind) || !Kinds.Known(card.KindName))
+                EditRequested?.Invoke(card, false);
             InvalidateVisual();
             return;
         }
+
+        if (card is not null && !additive && InlineAction(card, w)) { InvalidateVisual(); return; }
 
         if (card is not null)
         {
             if (additive) ed.Toggle(card.Id);
             else if (!ed.Selection.Contains(card.Id)) ed.Select(new[] { card.Id });
             mode = ed.Selection.Contains(card.Id) ? Mode.PendingMove : Mode.None;
+            if (card.Kind == CardKind.Kanban && !additive && KanbanBoard.Parse(card.Text) is var kb && KanbanLayout.ItemAt(card, kb, w.X, w.Y) is { } item)
+            {
+                mode = Mode.PendingKanban; kanbanCard = card; kanbanFrom = item;
+            }
             pressCard = card; pressAt = p; lastWorld = w;
         }
         else
@@ -221,12 +217,27 @@ sealed class BoardCanvas : Control
         InvalidateVisual();
     }
 
+    void StartMove()
+    {
+        if (altDrag) { ed.Checkpoint("Duplizieren"); ed.DuplicateInPlace(); }
+        else ed.Checkpoint("Verschieben");
+        ed.BringToFront();
+        ed.DetachFromColumns();
+        followers = ed.Followers();
+        var moving = ed.SelectedCards.Where(c => !c.IsArrow).Select(R.Of).ToList();
+        moveStart = moving.Count == 0 ? new R(lastWorld.X, lastWorld.Y, 0, 0) : moving.Skip(1).Aggregate(moving[0], (a, b) => a.Union(b));
+        movedX = movedY = appliedX = appliedY = 0;
+        mode = Mode.Move;
+        Cursor = new Cursor(StandardCursorType.SizeAll);
+    }
+
     protected override void OnPointerMoved(PointerEventArgs e)
     {
         base.OnPointerMoved(e);
         var b = B;
         if (b is null) return;
         var p = e.GetPosition(this);
+        var w = World(p);
         switch (mode)
         {
             case Mode.Pan:
@@ -235,18 +246,39 @@ sealed class BoardCanvas : Control
                 pressAt = p;
                 ViewChanged?.Invoke();
                 break;
+            case Mode.PendingKanban:
+                if (Distance(p, pressAt) < 3) return;
+                mode = Mode.KanbanDrag; pointerWorld = w;
+                break;
+            case Mode.KanbanDrag:
+                pointerWorld = w;
+                break;
             case Mode.PendingMove:
                 if (Distance(p, pressAt) < 3) return;
-                ed.Checkpoint("Verschieben");
-                ed.BringToFront();
-                mode = Mode.Move;
-                Cursor = new Cursor(StandardCursorType.SizeAll);
+                StartMove();
                 goto case Mode.Move;
             case Mode.Move:
-                var w = World(p);
-                ed.MoveSelection(w.X - lastWorld.X, w.Y - lastWorld.Y);
+            {
+                movedX += w.X - lastWorld.X; movedY += w.Y - lastWorld.Y;
                 lastWorld = w;
+                double tx = movedX, ty = movedY;
+                guides = null;
+                if (!noSnap && !e.KeyModifiers.HasFlag(KeyModifiers.Control) && !e.KeyModifiers.HasFlag(KeyModifiers.Meta))
+                {
+                    var view = new R(b.ViewX, b.ViewY, Bounds.Width / b.Zoom, Bounds.Height / b.Zoom);
+                    var others = b.OnCanvas.Where(c => !c.IsArrow && c.Kind != CardKind.Stroke && !ed.Selection.Contains(c.Id) && !followers.Contains(c.Id) && c.ColumnId is null
+                        && c.Intersects(view.X, view.Y, view.W, view.H)).Select(R.Of);
+                    var s = Snap.Find(moveStart with { X = moveStart.X + tx, Y = moveStart.Y + ty }, others, Snap.Threshold / b.Zoom);
+                    tx += s.DX; ty += s.DY;
+                    if (s.VerticalGuides.Count + s.HorizontalGuides.Count > 0) guides = s;
+                }
+                ed.MoveSelection(tx - appliedX, ty - appliedY, followers);
+                appliedX = tx; appliedY = ty;
+                // Spalte unter dem Zeiger: Einfügelinie zeigen.
+                dropColumn = ed.SelectedCards.Any(c => c.Kind is not (CardKind.Column or CardKind.Frame or CardKind.Stroke or CardKind.Arrow)) ? ed.ColumnAt(w.X, w.Y) : null;
+                if (dropColumn != null) dropIndex = ColumnLayout.InsertionIndex(ed.Members(dropColumn).Where(m => !ed.Selection.Contains(m.Id)).ToList(), w.Y);
                 break;
+            }
             case Mode.Resize when resizeCard is not null:
                 if (!resizeStarted)
                 {
@@ -259,8 +291,23 @@ sealed class BoardCanvas : Control
             case Mode.Band:
                 band = new Rect(Math.Min(p.X, pressAt.X), Math.Min(p.Y, pressAt.Y), Math.Abs(p.X - pressAt.X), Math.Abs(p.Y - pressAt.Y));
                 var a = World(band.TopLeft);
-                var ids = b.Cards.Where(c => c.Intersects(a.X, a.Y, band.Width / b.Zoom, band.Height / b.Zoom)).Select(c => c.Id);
+                var (bw, bh) = (band.Width / b.Zoom, band.Height / b.Zoom);
+                var ids = b.OnCanvas.Where(c => c.Kind == CardKind.Frame ? c.Inside(a.X, a.Y, bw, bh)
+                    : c.IsArrow ? ed.ArrowEnds(c) is { } en && new R(a.X, a.Y, bw, bh).Contains((en.A.X + en.B.X) / 2, (en.A.Y + en.B.Y) / 2)
+                    : c.Intersects(a.X, a.Y, bw, bh)).Select(c => c.Id);
                 ed.Select(bandBase.Concat(ids));
+                break;
+            case Mode.ArrowDrag:
+                pointerWorld = w;
+                var t = ed.HitTest(w.X, w.Y, b.Zoom);
+                arrowTarget = t is not null && t != arrowFrom && !t.IsArrow && t.Kind != CardKind.Stroke ? t : null;
+                break;
+            case Mode.Draw:
+                var last = drawing[^1];
+                if (Math.Abs(last.X - w.X) + Math.Abs(last.Y - w.Y) >= 1.2 / b.Zoom) drawing.Add((w.X, w.Y));
+                break;
+            case Mode.Erase:
+                if (ed.Erase(w.X, w.Y, 6 / b.Zoom, checkpoint: !erased)) erased = true;
                 break;
             default:
                 UpdateCursor(p);
@@ -272,6 +319,8 @@ sealed class BoardCanvas : Control
     void UpdateCursor(Point p)
     {
         var want = SpaceHeld ? StandardCursorType.Hand
+            : tool is Tool.Pen or Tool.Arrow ? StandardCursorType.Cross
+            : tool == Tool.Eraser ? StandardCursorType.Cross
             : ResizeHit(p) is not null ? StandardCursorType.BottomRightCorner
             : StandardCursorType.Arrow;
         if (want != currentCursor) { currentCursor = want; Cursor = new Cursor(want); }
@@ -295,15 +344,32 @@ sealed class BoardCanvas : Control
     {
         switch (mode)
         {
-            case Mode.Move: ed.Commit("Verschieben"); break;
+            case Mode.Move:
+                if (dropColumn != null) ed.DropIntoColumn(dropColumn, dropIndex);
+                ed.Commit(altDrag ? "Duplizieren" : "Verschieben");
+                break;
             case Mode.Resize when resizeStarted: ed.Commit("Größe ändern"); break;
             case Mode.PendingMove when !additive && ed.Selection.Count > 1 && pressCard is not null:
                 ed.Select(new[] { pressCard.Id }); break;
             case Mode.Pan: ViewChanged?.Invoke(); break;
+            case Mode.ArrowDrag:
+                if (arrowFrom != null && arrowTarget != null) ed.AddArrow(arrowFrom.Id, arrowTarget.Id);
+                else if (arrowFrom != null) Notice?.Invoke("Lass den Pfeil auf einer anderen Karte los.");
+                break;
+            case Mode.Draw:
+                if (drawing.Count > 0) ed.AddStroke(drawing.ToList(), PenName, PenColor);
+                drawing.Clear();
+                break;
+            case Mode.KanbanDrag when kanbanCard != null:
+                var kb = KanbanBoard.Parse(kanbanCard.Text);
+                if (KanbanLayout.DropAt(kanbanCard, kb, pointerWorld.X, pointerWorld.Y) is { } to)
+                    ed.MoveKanbanItem(kanbanCard, kanbanFrom.Lane, kanbanFrom.Index, to.Lane, to.Index);
+                break;
         }
         mode = Mode.None;
         band = default;
-        resizeCard = pressCard = null;
+        guides = null;
+        resizeCard = pressCard = arrowFrom = arrowTarget = kanbanCard = dropColumn = null;
         currentCursor = (StandardCursorType)(-1);
         Cursor = Cursor.Default;
         InvalidateVisual();
@@ -331,6 +397,27 @@ sealed class BoardCanvas : Control
 
     static double Distance(Point a, Point b) => Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y));
 
+    // MARK: Ziehen und Ablegen von außen
+
+#pragma warning disable CS0618 // Avalonia 11: IDataObject ist noch die Schnittstelle für Ziehen und Ablegen.
+    void OnDragOver(object? sender, DragEventArgs e)
+    {
+        e.DragEffects = e.Data.Contains(DataFormats.Files) || e.Data.Contains(DataFormats.Text) || e.Data.Contains(InboxFormat)
+            ? (e.Data.Contains(InboxFormat) ? DragDropEffects.Move : DragDropEffects.Copy) : DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    void OnDrop(object? sender, DragEventArgs e)
+    {
+        if (B is null) return;
+        var w = World(e.GetPosition(this));
+        if (e.Data.Contains(InboxFormat) && e.Data.Get(InboxFormat) is string id && Guid.TryParse(id, out var g)) InboxDropped?.Invoke(g, w);
+        else if (e.Data.GetFiles() is { } files && files.Select(f => f.TryGetLocalPath()).OfType<string>().ToList() is { Count: > 0 } paths) FilesDropped?.Invoke(paths, w);
+        else if (e.Data.GetText() is { Length: > 0 } text) TextDropped?.Invoke(text, w);
+        e.Handled = true;
+    }
+#pragma warning restore CS0618
+
     // MARK: Ausschnitt
 
     public void ZoomStep(int dir)
@@ -355,7 +442,7 @@ sealed class BoardCanvas : Control
         ViewChanged?.Invoke(); InvalidateVisual();
     }
 
-    /// Ausgewählte Karte(n) sichtbar machen, ohne zu zoomen.
+    /// Karte sichtbar machen, ohne zu zoomen.
     public void Reveal(Card c)
     {
         if (B is null) return;
@@ -366,5 +453,16 @@ sealed class BoardCanvas : Control
         ViewChanged?.Invoke(); InvalidateVisual();
     }
 
-    public Rect EditorRect(Card c) => ScreenRect(c);
+    /// Bildschirm-Rechteck für das Textfeld: Titelzeile bei Rahmen und Spalten, Textfläche bei Formen.
+    public Rect EditorRect(Card c)
+    {
+        var r = ScreenRect(c);
+        var z = B!.Zoom;
+        return c.Kind switch
+        {
+            CardKind.Frame => new Rect(r.X, r.Y, Math.Min(r.Width, 320 * z), FrameGeometry.TitleHeight * z),
+            CardKind.Column => new Rect(r.X, r.Y, r.Width, ColumnLayout.Header * z),
+            _ => r,
+        };
+    }
 }
